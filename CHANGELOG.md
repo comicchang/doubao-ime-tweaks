@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.1 (2026-12-11)
+- 重构顶部栏缩高/隐藏为 **C++ 皮肤 + Java `InputViewModel` 单一真源 1:1 对齐**，彻底移除负 `topMargin` 方案，解决布局回弹闪跳、灰边错位与按钮遮挡按键区问题。
+- 扩展 `SkinXmlPatcher` 运行期补丁：同步缩放 `style.xml` / `land/style.xml` 顶部 `padding1x`，并为 `input_kbd_english26.xml` 独立克隆 `cls_input_kbd_en_adaptive`（避免被 C++ `SyncPinyinEditorLayout` 覆写），补充全套 JVM 单测。
+- 修复多 `AssetManager` 实例场景（`App.onCreate` / `ImeService.onCreate` / `KeyboardJni.beginKeyboardStartup`）下运行期皮肤叠加被跳过的问题；完善英文 26 键面板检测（结合 `getCurrentKbdType`、`IsEnglishKeyboard` 与 `getBoardEventName`）。
+
 ## 1.2.0 (2026-12-11)
 - 新增顶部工具/候选栏改造：英文 26 键主键盘隐藏顶部栏并同步收起顶部留白（按键不变形），中文模式高度减少 20%（70%–95% 可调）且内部按钮与候选词等比缩放满宽重排。
 - 新增 6 分页、83 项合法增强与隐藏配置面板（核心增强 7 项 + 隐藏配置 76 项，覆盖引擎候选 / 语音 AI / 交互性能 / 隐私调试 / 状态管理），覆盖底层 `liboime-config.so`、本地未开放设置、10 组云控配置及正式版工程调试门禁，支持实时搜索与一键静音 7 项遥测上报。

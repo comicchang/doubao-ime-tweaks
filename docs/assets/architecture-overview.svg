@@ -23,7 +23,7 @@
   <text x="54" y="246" fill="#c9d1d9" font-family="monospace" font-size="11">Dual Sync (Freeze-Safe)</text>
   <text x="54" y="266" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Broadcast when host is active</text>
   <text x="54" y="284" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• ConfigProvider pull on keyboard up</text>
-  <text x="54" y="310" fill="#3fb950" font-family="system-ui, sans-serif" font-size="11">✓ Zero third-party deps (~65 KB)</text>
+  <text x="54" y="310" fill="#3fb950" font-family="system-ui, sans-serif" font-size="11">✓ Zero third-party deps (~69 KB)</text>
 
   <line x1="292" y1="210" x2="342" y2="210" stroke="#58a6ff" stroke-width="2" marker-end="url(#arrow)"/>
 
@@ -37,7 +37,7 @@
   <text x="368" y="228" fill="#c9d1d9" font-family="monospace" font-size="11">TopBarController</text>
   <text x="368" y="248" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• EN26: hide bar &amp; reclaim ~57dp space</text>
   <text x="368" y="266" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• CN: 80% height (-20%) + scaled items</text>
-  <text x="368" y="284" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Negative topMargin keeps keys intact</text>
+  <text x="368" y="284" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• C++ skin + InputViewModel 1:1 sync</text>
   <text x="368" y="310" fill="#3fb950" font-family="system-ui, sans-serif" font-size="11">✓ Zero proprietary host XML in repo</text>
 
   <line x1="636" y1="210" x2="686" y2="210" stroke="#58a6ff" stroke-width="2" marker-end="url(#arrow)"/>

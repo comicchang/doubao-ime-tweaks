@@ -2,7 +2,7 @@
 
 # doubao-ime-tweaks（豆包输入法增强）
 
-**极简、零依赖、约 65 KB 的 Xposed / Vector 模块：修复豆包输入法英文直出与中切英痛点，改造 1234 键与顶部工具/候选栏，并开放 83 项增强与隐藏配置**
+**极简、零依赖、约 69 KB 的 Xposed / Vector 模块：修复豆包输入法英文直出与中切英痛点，改造 1234 键与顶部工具/候选栏，并开放 83 项增强与隐藏配置**
 
 **简体中文** | [English](README.en.md)
 
@@ -36,8 +36,8 @@
 </p>
 
 1. **英文直出与中切英**：向 `KeyboardJni.setEnglishDirectTriggers` 注入 52 个大小写英文字母触发集；在 `finishModeConfig` 切入英文 26 键且原生引擎保留中文组词时，直接同步提交原始预编辑字母并清空残留候选。
-2. **运行期皮肤补丁（零专有资产）**：模块首次初始化时从宿主自身 `AssetManager` 读取 `input_kbd_number_symbol_{cn,en}.xml`，经 [SkinXmlPatcher.java](src/com/local/doubaoime/SkinXmlPatcher.java) 仅替换 `button_switch_123` 的图标字形（`\ue327`）并写入宿主私有缓存叠加生效，跨版本自动兼容。
-3. **无变形顶部栏缩减**：在 [TopBarController.java](src/com/local/doubaoime/TopBarController.java) 中收起外层容器高度，同时保持 `KeyboardView` 完整原始高度并用负 `topMargin` 向上平移收掉顶部透明留白；对 `CandidateToolbarHostLayout` 的直接子视图以反比例逻辑宽度测量并应用等比缩放，原生兼容 `drawChild` 裁剪与触摸逆矩阵映射。
+2. **运行期皮肤补丁（零专有资产）**：模块对宿主主进程中每个活跃的 `AssetManager`（应用级、服务级与 C++ 引擎启动传入实例）按需读取原厂 `input_kbd_number_symbol_{cn,en}.xml`、`style.xml`、`land/style.xml` 与 `input_kbd_english26.xml`，经 [SkinXmlPatcher.java](src/com/local/doubaoime/SkinXmlPatcher.java) 生成极小运行期补丁并写入宿主私有缓存叠加生效，跨版本自动兼容。
+3. **C++ 皮肤 + `InputViewModel` 同源顶部栏缩减**：在 [TopBarController.java](src/com/local/doubaoime/TopBarController.java) 中直接 Hook `InputViewModel.a/b/o/l/i/p/q` 并锁定与本进程 C++ 皮肤 `padding1x` 完全一致的几何参数（中文等比缩放、英文 26 键独立克隆 `cls_input_kbd_en_adaptive` 归零顶部留白且不被 `SyncPinyinEditorLayout` 覆写），`KeyboardView` 保持 `MATCH_PARENT` 与 `topMargin=0`，彻底消除闪跳、灰边错位与按钮遮挡；对 `CandidateToolbarHostLayout` 开启裁剪并等比缩放满宽重排子视图，原生兼容触摸逆矩阵映射。顶部栏高度/隐藏开关变更后重启豆包输入法生效。
 4. **四通道隐藏配置与防冻结同步**：[HiddenConfigHook.java](src/com/local/doubaoime/HiddenConfigHook.java) 分别覆盖云控 POJO（基于 `@SerializedName` 运行期反射，不依赖混淆字段名）、本地 `SettingsConfigNext` 无损读拦截、C++ `ReloadConfig` JSON 注入与正式版调试门禁；并通过广播 + [ConfigProvider.java](src/com/local/doubaoime/ConfigProvider.java) 双通道同步，防止 HyperOS Greezer 等系统冻结机制丢配置。
 
 ## 三步上手

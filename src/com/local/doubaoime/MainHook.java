@@ -106,7 +106,8 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile int sEnDirectApplyCount = 0;
     private static volatile int sCnToEnCommitCount = 0;
     private static volatile int sSwitchImeTriggerCount = 0;
-    private static volatile boolean sAssetOverlayApplied = false;
+    private static volatile File sCachedOverlayApk = null;
+    private static final java.util.WeakHashMap<AssetManager, Boolean> sOverlaidAssets = new java.util.WeakHashMap<>();
     private static volatile boolean sAssetOverlayVerified = false;
 
     private static volatile int sLastNonNumFrom26Board = BOARD_NUMBER_SYMBOL_CN;
@@ -202,7 +203,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                             Context ctx = (Context) param.thisObject;
                             if (ctx != null) {
                                 initContext(ctx.getApplicationContext());
-                                if (sEnable1234ToSwitchIme) {
+                                if (needsSkinOverlay()) {
                                     ensureAssetOverlay(ctx.getAssets(), "App.onCreate");
                                 }
                             }
@@ -223,7 +224,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     new XC_MethodHook() {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            if (!sEnable1234ToSwitchIme) return;
+                            if (!needsSkinOverlay()) return;
                             Object res = param.getResult();
                             if (res instanceof AssetManager) {
                                 ensureAssetOverlay((AssetManager) res, "KeyboardView.getAssetsMgr");
@@ -249,7 +250,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                             InputMethodService svc = (InputMethodService) param.thisObject;
                             sImeServiceRef = new WeakReference<>(svc);
                             initContext(svc.getApplicationContext());
-                            if (sEnable1234ToSwitchIme) {
+                            if (needsSkinOverlay()) {
                                 ensureAssetOverlay(svc.getAssets(), "ImeService.onCreate");
                             }
                             logTrace("ImeService.onCreate");
@@ -320,7 +321,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                         protected void afterHookedMethod(MethodHookParam param) {
                             int newMode = (Integer) param.args[0];
                             int lastChineseMode = (Integer) param.args[1];
-                            TopBarController.scheduleRefresh("finishModeConfig:" + newMode);
+                            TopBarController.scheduleRefresh("finishModeConfig:" + newMode, true);
                             if (!sEnableCnToEnRaw) return;
                             if (newMode != MODE_ENGLISH26) return;
                             handleSwitchedToEnglish(lastChineseMode);
@@ -335,7 +336,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             handleBoardTypeChanged();
-                            TopBarController.scheduleRefresh("boardTypeChanged");
+                            TopBarController.scheduleRefresh("boardTypeChanged", true);
                         }
                     });
 
@@ -346,7 +347,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!sEnable1234ToSwitchIme || param.args == null) return;
+                            if (!needsSkinOverlay() || param.args == null) return;
                             for (Object a : param.args) {
                                 if (a instanceof AssetManager) {
                                     ensureAssetOverlay((AssetManager) a, "KeyboardJni." + mn);
@@ -363,50 +364,103 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         }
     }
 
-    private static final String[] SKIN_OVERLAY_TARGETS = {
+    private static final String[] NUM1234_SKIN_TARGETS = {
             "skin/default/layout/input_kbd_number_symbol_cn.xml",
             "skin/default/layout/input_kbd_number_symbol_en.xml"
     };
+    private static final String[] STYLE_SKIN_TARGETS = {
+            "skin/default/style.xml",
+            "skin/default/land/style.xml"
+    };
+    private static final String ENGLISH26_LAYOUT_TARGET =
+            "skin/default/layout/input_kbd_english26.xml";
+
+    private static boolean needsSkinOverlay() {
+        return sEnable1234ToSwitchIme
+                || sHideTopBarInEnglish
+                || (sShrinkTopBarInChinese && sTopBarScalePercent < 100);
+    }
 
     private static synchronized void ensureAssetOverlay(AssetManager am, String source) {
-        if (am == null || sAssetOverlayApplied) return;
+        if (am == null || Boolean.TRUE.equals(sOverlaidAssets.get(am))) return;
         String apkPath = resolveModuleApkPath();
         Context ctx = sAppContext;
         if (apkPath == null || apkPath.isEmpty() || ctx == null) {
             logTrace("overlay skip(" + source + "): modulePath or ctx unavailable");
             return;
         }
+        boolean want1234 = sEnable1234ToSwitchIme;
+        boolean wantEnHide = sHideTopBarInEnglish;
+        float wantCnScale = (sShrinkTopBarInChinese && sTopBarScalePercent < 100)
+                ? (sTopBarScalePercent / 100f)
+                : 1.0f;
         try {
-            File overlayApk = buildRuntimeSkinOverlayApk(ctx, am, apkPath);
+            File overlayApk = sCachedOverlayApk;
             if (overlayApk == null || !overlayApk.isFile()) {
-                logTrace("overlay skip(" + source + "): runtime overlay build returned null");
-                return;
+                overlayApk = buildRuntimeSkinOverlayApk(ctx, am, apkPath, want1234, wantEnHide, wantCnScale);
+                if (overlayApk == null || !overlayApk.isFile()) {
+                    logTrace("overlay skip(" + source + "): runtime overlay build returned null");
+                    return;
+                }
+                sCachedOverlayApk = overlayApk;
             }
             Method addAssetPath = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
             addAssetPath.setAccessible(true);
             Object cookie = addAssetPath.invoke(am, overlayApk.getAbsolutePath());
-            sAssetOverlayApplied = true;
-            boolean verified = verifyOverlayEffective(am);
-            sAssetOverlayVerified = verified;
-            logTrace("overlay(" + source + ") runtime cookie=" + cookie + " verified=" + verified);
+            sOverlaidAssets.put(am, Boolean.TRUE);
+
+            boolean num1234Ok = !want1234 || verifyAssetContains(am, NUM1234_SKIN_TARGETS[0], SkinXmlPatcher.SWITCH_IME_GLYPH);
+            boolean styleOk = (!wantEnHide && wantCnScale >= 0.995f)
+                    || verifyStyleOverlayEffective(am, wantEnHide, wantCnScale);
+            boolean enLayoutOk = !wantEnHide || verifyAssetContains(am, ENGLISH26_LAYOUT_TARGET, SkinXmlPatcher.EN_BOARD_CLASS);
+
+            sAssetOverlayVerified = num1234Ok && styleOk && enLayoutOk;
+            TopBarController.onSkinOverlayReady(wantEnHide && styleOk && enLayoutOk, styleOk ? wantCnScale : 1.0f);
+            logTrace("overlay(" + source + ") am=" + Integer.toHexString(System.identityHashCode(am))
+                    + " cookie=" + cookie
+                    + " 1234=" + num1234Ok + " style=" + styleOk + " en26=" + enLayoutOk);
         } catch (Throwable t) {
             logTrace("overlay(" + source + ") err: " + t);
         }
     }
 
-    private static File buildRuntimeSkinOverlayApk(Context ctx, AssetManager am, String moduleApkPath) throws Exception {
-        byte[][] patchedBytes = new byte[SKIN_OVERLAY_TARGETS.length][];
-        int patchedCount = 0;
-        for (int i = 0; i < SKIN_OVERLAY_TARGETS.length; i++) {
-            String orig = readAssetUtf8(am, SKIN_OVERLAY_TARGETS[i]);
-            if (orig == null) continue;
-            String patched = SkinXmlPatcher.patchNumberSymbolXml(orig);
-            if (patched != null) {
-                patchedBytes[i] = patched.getBytes(StandardCharsets.UTF_8);
-                patchedCount++;
+    private static File buildRuntimeSkinOverlayApk(
+            Context ctx, AssetManager am, String moduleApkPath,
+            boolean want1234, boolean wantEnHide, float wantCnScale) throws Exception {
+        java.util.LinkedHashMap<String, byte[]> entries = new java.util.LinkedHashMap<>();
+
+        if (want1234) {
+            for (String path : NUM1234_SKIN_TARGETS) {
+                String orig = readAssetUtf8(am, path);
+                if (orig == null) continue;
+                String patched = SkinXmlPatcher.patchNumberSymbolXml(orig);
+                if (patched != null) {
+                    entries.put(path, patched.getBytes(StandardCharsets.UTF_8));
+                }
             }
         }
-        if (patchedCount == 0) {
+
+        if (wantEnHide || wantCnScale < 0.995f) {
+            for (String path : STYLE_SKIN_TARGETS) {
+                String orig = readAssetUtf8(am, path);
+                if (orig == null) continue;
+                String patched = SkinXmlPatcher.patchStyleXml(orig, wantCnScale, wantEnHide);
+                if (patched != null) {
+                    entries.put(path, patched.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            if (wantEnHide) {
+                String origEn = readAssetUtf8(am, ENGLISH26_LAYOUT_TARGET);
+                if (origEn != null) {
+                    String patchedEn = SkinXmlPatcher.patchEnglish26LayoutXml(origEn, true);
+                    if (patchedEn != null) {
+                        entries.put(ENGLISH26_LAYOUT_TARGET, patchedEn.getBytes(StandardCharsets.UTF_8));
+                    }
+                }
+            }
+        }
+
+        if (entries.isEmpty()) {
             return null;
         }
         File outFile = new File(ctx.getCacheDir(), "doubao_tweaks_skin_overlay.apk");
@@ -419,11 +473,10 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     copyZipEntry(srcApk, ze, zos);
                 }
             }
-            for (int i = 0; i < SKIN_OVERLAY_TARGETS.length; i++) {
-                if (patchedBytes[i] == null) continue;
-                ZipEntry outEntry = new ZipEntry("assets/" + SKIN_OVERLAY_TARGETS[i]);
+            for (java.util.Map.Entry<String, byte[]> e : entries.entrySet()) {
+                ZipEntry outEntry = new ZipEntry("assets/" + e.getKey());
                 zos.putNextEntry(outEntry);
-                zos.write(patchedBytes[i]);
+                zos.write(e.getValue());
                 zos.closeEntry();
             }
         }
@@ -435,6 +488,33 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             return tmpFile;
         }
         return outFile;
+    }
+
+    private static boolean verifyStyleOverlayEffective(AssetManager am, boolean wantEnHide, float wantCnScale) {
+        String content = readAssetUtf8(am, STYLE_SKIN_TARGETS[0]);
+        if (content == null) return false;
+        if (wantEnHide && !content.contains(SkinXmlPatcher.EN_ADAPTIVE_CLASS)) {
+            return false;
+        }
+        if (wantCnScale < 0.995f && content.contains("padding1x=\"0,57,0,1.25\"")) {
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean verifyAssetContains(AssetManager am, String assetPath, String needle) {
+        try (InputStream is = am.open(assetPath);
+             BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = br.readLine()) != null) {
+                if (line.contains(needle)) {
+                    return true;
+                }
+            }
+        } catch (Throwable t) {
+            logTrace("verifyOverlay(" + assetPath + ") err: " + t);
+        }
+        return false;
     }
 
     private static String readAssetUtf8(AssetManager am, String assetPath) {
@@ -463,21 +543,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             }
         }
         zos.closeEntry();
-    }
-
-    private static boolean verifyOverlayEffective(AssetManager am) {
-        try (InputStream is = am.open("skin/default/layout/input_kbd_number_symbol_cn.xml");
-             BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
-            String line;
-            while ((line = br.readLine()) != null) {
-                if (line.contains("\\ue327")) {
-                    return true;
-                }
-            }
-        } catch (Throwable t) {
-            logTrace("verifyOverlay err: " + t);
-        }
-        return false;
     }
 
     private static String resolveModuleApkPath() {
