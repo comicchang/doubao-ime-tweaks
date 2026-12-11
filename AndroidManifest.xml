@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.local.doubaoime"
+    android:versionCode="2"
+    android:versionName="1.2">
+
+    <uses-sdk
+        android:minSdkVersion="29"
+        android:targetSdkVersion="34" />
+
+    <application
+        android:allowBackup="false"
+        android:label="豆包输入法增强"
+        android:icon="@drawable/ic_launcher">
+
+        <meta-data
+            android:name="xposedmodule"
+            android:value="true" />
+        <meta-data
+            android:name="xposeddescription"
+            android:value="豆包输入法增强：英文直出、中切英原字母、1234 改切输入法、顶部栏英文隐藏/中文减高 20% 及全量隐藏配置控制" />
+        <meta-data
+            android:name="xposedminversion"
+            android:value="82" />
+        <meta-data
+            android:name="xposedscope"
+            android:resource="@array/xposedscope" />
+
+        <activity
+            android:name="com.local.doubaoime.ConfigActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <provider
+            android:name="com.local.doubaoime.ConfigProvider"
+            android:authorities="com.local.doubaoime.config"
+            android:exported="true" />
+    </application>
+</manifest>

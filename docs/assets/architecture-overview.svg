@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 980 390" width="980" height="390" role="img" aria-label="DoubaoImeTweaks Architecture Overview">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#0d1117"/>
+      <stop offset="100%" stop-color="#161b22"/>
+    </linearGradient>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#58a6ff"/>
+    </marker>
+  </defs>
+  <rect width="980" height="390" rx="14" fill="url(#bg)"/>
+  <text x="36" y="42" fill="#f0f6fc" font-family="system-ui, -apple-system, sans-serif" font-size="20" font-weight="700">DoubaoImeTweaks — Xposed / Vector Enhancement Architecture</text>
+  <text x="36" y="64" fill="#8b949e" font-family="system-ui, -apple-system, sans-serif" font-size="12">Clean-room hooks for Doubao IME · Runtime skin patch · Top bar geometry · 83 tweaks &amp; hidden settings</text>
+
+  <!-- Box 1: Module UI & Sync -->
+  <rect x="36" y="92" width="256" height="236" rx="10" fill="#161b22" stroke="#388bfd" stroke-width="1.5"/>
+  <text x="54" y="120" fill="#58a6ff" font-family="system-ui, sans-serif" font-size="14" font-weight="700">1. Companion UI &amp; Sync</text>
+  <text x="54" y="144" fill="#c9d1d9" font-family="monospace" font-size="11">ConfigActivity + HyperUi</text>
+  <text x="54" y="164" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• 6 categorized tabs + live search</text>
+  <text x="54" y="182" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• HiddenConfigSpec (83 valid items)</text>
+  <text x="54" y="200" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Tri-state &amp; legal enum selectors</text>
+  <text x="54" y="218" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• 1-tap 7 telemetry mute preset</text>
+  <text x="54" y="246" fill="#c9d1d9" font-family="monospace" font-size="11">Dual Sync (Freeze-Safe)</text>
+  <text x="54" y="266" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Broadcast when host is active</text>
+  <text x="54" y="284" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• ConfigProvider pull on keyboard up</text>
+  <text x="54" y="310" fill="#3fb950" font-family="system-ui, sans-serif" font-size="11">✓ Zero third-party deps (~65 KB)</text>
+
+  <line x1="292" y1="210" x2="342" y2="210" stroke="#58a6ff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Box 2: Input & TopBar Hooks -->
+  <rect x="350" y="92" width="286" height="236" rx="10" fill="#161b22" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="368" y="120" fill="#f59e0b" font-family="system-ui, sans-serif" font-size="14" font-weight="700">2. Input &amp; Top Bar Hooks</text>
+  <text x="368" y="144" fill="#c9d1d9" font-family="monospace" font-size="11">MainHook + SkinXmlPatcher</text>
+  <text x="368" y="164" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• EN26 direct commit (52 ASCII letters)</text>
+  <text x="368" y="182" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• CN→EN raw preedit commit (no 啊bc)</text>
+  <text x="368" y="200" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• 1234 → Switch IME + runtime overlay</text>
+  <text x="368" y="228" fill="#c9d1d9" font-family="monospace" font-size="11">TopBarController</text>
+  <text x="368" y="248" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• EN26: hide bar &amp; reclaim ~57dp space</text>
+  <text x="368" y="266" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• CN: 80% height (-20%) + scaled items</text>
+  <text x="368" y="284" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Negative topMargin keeps keys intact</text>
+  <text x="368" y="310" fill="#3fb950" font-family="system-ui, sans-serif" font-size="11">✓ Zero proprietary host XML in repo</text>
+
+  <line x1="636" y1="210" x2="686" y2="210" stroke="#58a6ff" stroke-width="2" marker-end="url(#arrow)"/>
+
+  <!-- Box 3: Multi-Channel Config Engine -->
+  <rect x="694" y="92" width="250" height="236" rx="10" fill="#161b22" stroke="#3fb950" stroke-width="1.5"/>
+  <text x="712" y="120" fill="#3fb950" font-family="system-ui, sans-serif" font-size="14" font-weight="700">3. Hidden Config Engine</text>
+  <text x="712" y="144" fill="#c9d1d9" font-family="monospace" font-size="11">HiddenConfigHook (4 Channels)</text>
+  <text x="712" y="166" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Remote: InputSettings$$Impl POJO</text>
+  <text x="712" y="182" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">  matched via @SerializedName</text>
+  <text x="712" y="204" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Local: SettingsConfigNext read hook</text>
+  <text x="712" y="220" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">  (non-destructive, revertible)</text>
+  <text x="712" y="242" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Native: ReloadConfig JSON patch</text>
+  <text x="712" y="264" fill="#8b949e" font-family="system-ui, sans-serif" font-size="11">• Gates: LLM badge / candidate info</text>
+  <text x="712" y="310" fill="#58a6ff" font-family="system-ui, sans-serif" font-size="11">✓ Untouched keys stay host-default</text>
+
+  <text x="36" y="362" fill="#6e7681" font-family="system-ui, sans-serif" font-size="11">Synthetic architecture diagram · Target scope: com.bytedance.android.doubaoime · Tested on Doubao IME 1.5.9 / Android 17 (Vector)</text>
+</svg>

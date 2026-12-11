@@ -1,0 +1,10 @@
+name: Feature Request
+description: Propose a new IME tweak or hidden configuration item
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation & Expected Behavior
+    validations:
+      required: true

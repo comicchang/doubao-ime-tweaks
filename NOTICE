@@ -1,0 +1,14 @@
+DoubaoImeTweaks (com.local.doubaoime)
+Copyright 2026 DoubaoImeTweaks Contributors
+
+This product is licensed under the Apache License, Version 2.0.
+
+Third-Party & Boundary Notice:
+- Compile-time Xposed API stubs in `stubs/` are minimal clean-room interface
+  declarations for compilation only and are excluded from `classes.dex`.
+- This repository distributes no proprietary Doubao IME APKs, layout XMLs,
+  native libraries, private signing keys, or user data. The optional skin
+  glyph adjustment is computed on-device at runtime from the host app's own
+  assets.
+- Intended solely for personal device customization and authorized
+  interoperability research.

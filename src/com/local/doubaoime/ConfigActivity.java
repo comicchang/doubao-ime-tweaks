@@ -1,0 +1,760 @@
+package com.local.doubaoime;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.SharedPreferences;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.Editable;
+import android.text.TextWatcher;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.EditText;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Switch;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import org.json.JSONObject;
+
+import java.util.ArrayList;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 豆包输入法增强配置界面（HyperOS / Miuix 风格，6 分页 + 分组卡片 + 实时搜索 + 详尽行为解释）。
+ */
+public class ConfigActivity extends Activity {
+
+    static final String LOCAL_UI_PREF = "doubao_tweaks_ui_cache";
+
+    private HyperUi ui;
+    private TextView mStatusBadge;
+    private LinearLayout mTabContainer;
+    private LinearLayout mContentContainer;
+    private ScrollView mContentScroll;
+    private EditText mSearchInput;
+
+    private int mCurrentPage = HiddenConfigSpec.PAGE_CORE;
+    private String mSearchQuery = "";
+    private boolean mRegistered = false;
+    private boolean mConnected = false;
+
+    // 核心增强开关状态
+    private boolean mEnDirect = true;
+    private boolean mCnToEnRaw = true;
+    private boolean mNum1234ToSwitchIme = true;
+    private boolean mSwitchImeUsePicker = false;
+    private boolean mHideTopBarEn = true;
+    private boolean mShrinkTopBarCn = true;
+    private int mTopBarScalePercent = 80;
+
+    // 隐藏配置覆写表（仅存非 __DEFAULT__ 的键）
+    private final LinkedHashMap<String, String> mHiddenOverrides = new LinkedHashMap<>();
+
+    // 运行期诊断信息
+    private boolean mTriggersInjected = false;
+    private boolean mOverlayOk = false;
+    private int mEnCount = 0;
+    private int mCnCount = 0;
+    private int mSwCount = 0;
+    private String mTopBarStatus = "等待连接豆包进程…";
+    private String mHiddenStatus = "等待连接豆包进程…";
+    private String mTrace = "";
+
+    private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (intent != null && MainHook.ACTION_STATE_RESULT.equals(intent.getAction())) {
+                applyRemoteState(intent);
+            }
+        }
+    };
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        ui = HyperUi.of(this);
+        ui.applyWindow(this);
+        loadLocalCache();
+        buildRootUi();
+        renderTabs();
+        renderCurrentPage();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (!mRegistered) {
+            IntentFilter f = new IntentFilter(MainHook.ACTION_STATE_RESULT);
+            if (Build.VERSION.SDK_INT >= 33) {
+                registerReceiver(mReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                registerReceiver(mReceiver, f);
+            }
+            mRegistered = true;
+        }
+        sendQuery();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (mRegistered) {
+            unregisterReceiver(mReceiver);
+            mRegistered = false;
+        }
+    }
+
+    private void buildRootUi() {
+        LinearLayout root = new LinearLayout(this);
+        root.setOrientation(LinearLayout.VERTICAL);
+        root.setBackgroundColor(ui.bg);
+
+        // 顶部固定头区（标题 + 主题 + 连接徽标 + 搜索 + 分页栏）
+        LinearLayout topArea = new LinearLayout(this);
+        topArea.setOrientation(LinearLayout.VERTICAL);
+        topArea.setPadding(ui.dp(16), ui.dp(16), ui.dp(16), ui.dp(8));
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.addView(ui.text("豆包输入法增强", 24, ui.text, true));
+        TextView sub = ui.text("DoubaoImeTweaks · 体验改造与全量隐藏配置", 12, ui.muted, false);
+        sub.setPadding(0, ui.dp(2), 0, 0);
+        titleCol.addView(sub);
+        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView themeBtn = ui.pill(HyperUi.themeModeLabel(this), ui.surface, ui.text);
+        themeBtn.setOnClickListener(v -> {
+            HyperUi.cycleThemeMode(this);
+            recreate();
+        });
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tlp.rightMargin = ui.dp(6);
+        header.addView(themeBtn, tlp);
+
+        mStatusBadge = ui.pill("未连接", ui.surface, ui.muted);
+        mStatusBadge.setOnClickListener(v -> {
+            sendQuery();
+            Toast.makeText(this, "正在重新连接豆包进程…", Toast.LENGTH_SHORT).show();
+        });
+        header.addView(mStatusBadge);
+        topArea.addView(header);
+
+        // 搜索框
+        mSearchInput = new EditText(this);
+        mSearchInput.setHint("搜索全部 83 项配置（名称 / 行为说明 / 底层键名）");
+        mSearchInput.setHintTextColor(ui.muted);
+        mSearchInput.setTextColor(ui.text);
+        mSearchInput.setTextSize(13);
+        mSearchInput.setSingleLine(true);
+        mSearchInput.setBackground(ui.rounded(ui.card, ui.dark ? 0xFF2C2C2E : 0xFFE5E7EB, 12));
+        mSearchInput.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8));
+        mSearchInput.addTextChangedListener(new TextWatcher() {
+            @Override
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {
+            }
+
+            @Override
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                mSearchQuery = (s == null) ? "" : s.toString().trim();
+                renderCurrentPage();
+            }
+
+            @Override
+            public void afterTextChanged(Editable s) {
+            }
+        });
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        searchLp.topMargin = ui.dp(10);
+        topArea.addView(mSearchInput, searchLp);
+
+        // 横向分页栏
+        HorizontalScrollView tabScroll = new HorizontalScrollView(this);
+        tabScroll.setHorizontalScrollBarEnabled(false);
+        mTabContainer = new LinearLayout(this);
+        mTabContainer.setOrientation(LinearLayout.HORIZONTAL);
+        mTabContainer.setPadding(0, ui.dp(10), 0, ui.dp(2));
+        tabScroll.addView(mTabContainer);
+        topArea.addView(tabScroll);
+
+        root.addView(topArea);
+
+        // 细分割线
+        View sep = new View(this);
+        sep.setBackgroundColor(ui.divider);
+        root.addView(sep, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1));
+
+        // 主内容滚动区
+        mContentScroll = new ScrollView(this);
+        mContentScroll.setBackgroundColor(ui.bg);
+        mContentContainer = new LinearLayout(this);
+        mContentContainer.setOrientation(LinearLayout.VERTICAL);
+        mContentContainer.setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(28));
+        mContentScroll.addView(mContentContainer);
+        root.addView(mContentScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        setContentView(root);
+    }
+
+    private void renderTabs() {
+        mTabContainer.removeAllViews();
+        for (int i = 0; i < HiddenConfigSpec.PAGE_TITLES.length; i++) {
+            final int pageIdx = i;
+            int activeInPage = countOverridesInPage(pageIdx);
+            String label = HiddenConfigSpec.PAGE_TITLES[i];
+            if (activeInPage > 0) {
+                label = label + " · " + activeInPage;
+            }
+            boolean selected = (pageIdx == mCurrentPage && mSearchQuery.isEmpty());
+            int bg = selected ? ui.accent : ui.surface;
+            int fg = selected ? Color.WHITE : ui.text;
+            TextView tab = ui.pill(label, bg, fg);
+            tab.setTextSize(13);
+            tab.setPadding(ui.dp(13), ui.dp(7), ui.dp(13), ui.dp(7));
+            tab.setOnClickListener(v -> {
+                mCurrentPage = pageIdx;
+                if (!mSearchQuery.isEmpty()) {
+                    mSearchInput.setText("");
+                    mSearchQuery = "";
+                }
+                renderTabs();
+                renderCurrentPage();
+                mContentScroll.scrollTo(0, 0);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = ui.dp(8);
+            mTabContainer.addView(tab, lp);
+        }
+    }
+
+    private int countOverridesInPage(int pageIdx) {
+        if (pageIdx == HiddenConfigSpec.PAGE_CORE || pageIdx == HiddenConfigSpec.PAGE_STATUS) {
+            return 0;
+        }
+        int c = 0;
+        for (HiddenConfigSpec.Option o : HiddenConfigSpec.optionsForPage(pageIdx)) {
+            if (mHiddenOverrides.containsKey(o.id)) c++;
+        }
+        return c;
+    }
+
+    private void renderCurrentPage() {
+        mContentContainer.removeAllViews();
+
+        if (!mSearchQuery.isEmpty()) {
+            renderSearchResults(mSearchQuery);
+            return;
+        }
+
+        if (mCurrentPage == HiddenConfigSpec.PAGE_STATUS) {
+            renderStatusPage();
+            return;
+        }
+
+        // 分页说明提示卡片
+        renderPageIntroBanner(mCurrentPage);
+
+        // 隐私页顶部增加「一键静音全部遥测上报」快捷卡片
+        if (mCurrentPage == HiddenConfigSpec.PAGE_PRIVACY_DEBUG) {
+            renderPrivacyPresetBar();
+        }
+
+        List<HiddenConfigSpec.Option> pageOptions = HiddenConfigSpec.optionsForPage(mCurrentPage);
+        renderGroupedOptions(pageOptions);
+    }
+
+    private void renderPageIntroBanner(int page) {
+        String tip;
+        switch (page) {
+            case HiddenConfigSpec.PAGE_CORE:
+                tip = "本页为模块核心体验改造：包含英文直出、中切英原字母、1234 改切输入法，以及顶部工具/候选栏在英文模式隐藏与中文模式缩高 20%。修改即实时生效。";
+                break;
+            case HiddenConfigSpec.PAGE_ENGINE:
+                tip = "本页暴露豆包 C++ 底层引擎（liboime-config.so）与云端候选/联想调优参数。所有项默认「跟随默认」，仅覆写你主动修改的项，随时可恢复默认。";
+                break;
+            case HiddenConfigSpec.PAGE_VOICE_AI:
+                tip = "本页控制语音识别（VAD 断句、二次精修超时、口令发送、上下文）与 AI 助聊/智能整理阈值，均已按豆包源码合法值范围限定档位。";
+                break;
+            case HiddenConfigSpec.PAGE_UI_PERF:
+                tip = "本页包含高刷渲染、取消限频、空格滑距、手写超时、蓝牙键盘、剪贴板行为及底层 Worker/冷启/IPC 超时保护等隐藏调优项。";
+                break;
+            case HiddenConfigSpec.PAGE_PRIVACY_DEBUG:
+                tip = "上半部分可精准关闭豆包默认开启的遥测与日志上报；下半部分突破正式版工程门禁，开放候选来源角标（L/M+/M-）等官方隐藏调试能力。";
+                break;
+            default:
+                tip = "";
+                break;
+        }
+        if (tip.isEmpty()) return;
+        LinearLayout card = ui.card();
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = ui.dp(8);
+        TextView tv = ui.text(tip, 12, ui.muted, false);
+        tv.setPadding(0, ui.dp(6), 0, ui.dp(6));
+        card.addView(tv);
+        mContentContainer.addView(card, clp);
+    }
+
+    private void renderPrivacyPresetBar() {
+        LinearLayout card = ui.card();
+        LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clp.topMargin = ui.dp(10);
+
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(0, ui.dp(8), 0, ui.dp(8));
+
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(ui.text("一键静音后台遥测上报", 14, ui.text, true));
+        TextView desc = ui.text("一键强制关闭：体验改进、绘制路径、FPS、刷新率、进程退出、目录体积与在线日志共 7 项上报", 11, ui.muted, false);
+        desc.setPadding(0, ui.dp(2), 0, 0);
+        col.addView(desc);
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView btn = ui.pill("一键关闭", ui.accentSoft, ui.accent);
+        btn.setOnClickListener(v -> {
+            String[] keys = {
+                    "priv_report_inputdata",
+                    "priv_upload_draw_path",
+                    "priv_upload_fps",
+                    "priv_upload_refresh_rate",
+                    "priv_process_exit_track",
+                    "priv_dir_size_report",
+                    "priv_online_log"
+            };
+            for (String k : keys) {
+                mHiddenOverrides.put(k, "false");
+            }
+            persistAndPush();
+            renderTabs();
+            renderCurrentPage();
+            Toast.makeText(this, "已强制关闭 7 项遥测上报并同步到豆包", Toast.LENGTH_SHORT).show();
+        });
+        row.addView(btn);
+        card.addView(row);
+        mContentContainer.addView(card, clp);
+    }
+
+    private void renderSearchResults(String query) {
+        String q = query.toLowerCase(Locale.ROOT);
+        List<HiddenConfigSpec.Option> hits = new ArrayList<>();
+        for (HiddenConfigSpec.Option o : HiddenConfigSpec.ALL_OPTIONS) {
+            if (containsIgnoreCase(o.title, q)
+                    || containsIgnoreCase(o.detailDesc, q)
+                    || containsIgnoreCase(o.targetKey, q)
+                    || containsIgnoreCase(o.group, q)
+                    || containsIgnoreCase(o.remoteMethod, q)) {
+                hits.add(o);
+            }
+        }
+        TextView header = ui.sectionHeader("搜索结果（" + hits.size() + " 项）");
+        mContentContainer.addView(header);
+        if (hits.isEmpty()) {
+            LinearLayout card = ui.card();
+            TextView empty = ui.text("未找到匹配「" + query + "」的配置项", 13, ui.muted, false);
+            empty.setPadding(0, ui.dp(12), 0, ui.dp(12));
+            card.addView(empty);
+            mContentContainer.addView(card);
+            return;
+        }
+        renderGroupedOptions(hits);
+    }
+
+    private static boolean containsIgnoreCase(String s, String lowerQ) {
+        return s != null && s.toLowerCase(Locale.ROOT).contains(lowerQ);
+    }
+
+    private void renderGroupedOptions(List<HiddenConfigSpec.Option> options) {
+        LinkedHashMap<String, List<HiddenConfigSpec.Option>> groups = new LinkedHashMap<>();
+        for (HiddenConfigSpec.Option o : options) {
+            List<HiddenConfigSpec.Option> g = groups.get(o.group);
+            if (g == null) {
+                g = new ArrayList<>();
+                groups.put(o.group, g);
+            }
+            g.add(o);
+        }
+
+        for (Map.Entry<String, List<HiddenConfigSpec.Option>> entry : groups.entrySet()) {
+            mContentContainer.addView(ui.sectionHeader(entry.getKey()));
+            LinearLayout card = ui.card();
+            List<HiddenConfigSpec.Option> list = entry.getValue();
+            for (int i = 0; i < list.size(); i++) {
+                if (i > 0) {
+                    card.addView(ui.divider());
+                }
+                card.addView(buildOptionRow(list.get(i)));
+            }
+            mContentContainer.addView(card);
+        }
+    }
+
+    private View buildOptionRow(final HiddenConfigSpec.Option opt) {
+        if (opt.valueType == HiddenConfigSpec.ValueType.DIRECT_BOOL) {
+            Switch sw = new Switch(this);
+            sw.setChecked(getDirectBool(opt.id));
+            sw.setOnCheckedChangeListener((b, checked) -> {
+                setDirectBool(opt.id, checked);
+                persistAndPush();
+            });
+            LinearLayout row = ui.switchRow(opt.badge, opt.badgeColor, opt.title, opt.detailDesc, sw);
+            return row;
+        }
+
+        // 三态布尔 / 合法枚举档位行
+        String curVal = getChoiceStoredValue(opt);
+        boolean overridden = (curVal != null && !HiddenConfigSpec.VALUE_DEFAULT.equals(curVal));
+        String valueLabel = opt.labelForStoredValue(curVal);
+
+        LinearLayout wrapper = new LinearLayout(this);
+        wrapper.setOrientation(LinearLayout.VERTICAL);
+        wrapper.setPadding(0, ui.dp(11), 0, ui.dp(11));
+
+        LinearLayout topRow = new LinearLayout(this);
+        topRow.setOrientation(LinearLayout.HORIZONTAL);
+        topRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView badge = ui.text(opt.badge, 11, Color.WHITE, true);
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(ui.rounded(opt.badgeColor, 0, 9));
+        LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ui.dp(30), ui.dp(26));
+        blp.rightMargin = ui.dp(10);
+        topRow.addView(badge, blp);
+
+        LinearLayout titleCol = new LinearLayout(this);
+        titleCol.setOrientation(LinearLayout.VERTICAL);
+        titleCol.addView(ui.text(opt.title, 15, ui.text, true));
+        TextView meta = ui.text(opt.sourceSummary(), 11, ui.muted, false);
+        meta.setPadding(0, ui.dp(1), 0, 0);
+        titleCol.addView(meta);
+        topRow.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        int pillBg;
+        int pillFg;
+        if (!overridden) {
+            pillBg = ui.surface;
+            pillFg = ui.muted;
+        } else if ("true".equals(curVal)) {
+            pillBg = ui.dark ? 0xFF132E1C : 0xFFE6F8ED;
+            pillFg = ui.green;
+        } else if ("false".equals(curVal)) {
+            pillBg = ui.dark ? 0xFF3A1818 : 0xFFFEE2E2;
+            pillFg = ui.red;
+        } else {
+            pillBg = ui.accentSoft;
+            pillFg = ui.accent;
+        }
+        String shortLabel = overridden ? valueLabel : "跟随默认";
+        TextView valPill = ui.pill(shortLabel, pillBg, pillFg);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        vlp.leftMargin = ui.dp(8);
+        topRow.addView(valPill, vlp);
+        wrapper.addView(topRow);
+
+        // 详尽行为解释
+        String descText = opt.detailDesc + "\n原厂默认：" + opt.defaultDesc + " · 点击选择合法档位";
+        TextView desc = ui.text(descText, 12, ui.muted, false);
+        desc.setPadding(ui.dp(40), ui.dp(5), 0, 0);
+        wrapper.addView(desc);
+
+        wrapper.setOnClickListener(v -> showChoiceDialog(opt));
+        return wrapper;
+    }
+
+    private void showChoiceDialog(final HiddenConfigSpec.Option opt) {
+        if (opt.choiceLabels == null || opt.choiceValues == null) return;
+        String cur = getChoiceStoredValue(opt);
+        int checkedIdx = 0;
+        if (cur != null) {
+            for (int i = 0; i < opt.choiceValues.length; i++) {
+                if (cur.equals(opt.choiceValues[i])) {
+                    checkedIdx = i;
+                    break;
+                }
+            }
+        }
+        new AlertDialog.Builder(this)
+                .setTitle(opt.title)
+                .setSingleChoiceItems(opt.choiceLabels, checkedIdx, (dialog, which) -> {
+                    String chosen = opt.choiceValues[which];
+                    applyChoiceValue(opt, chosen);
+                    dialog.dismiss();
+                    persistAndPush();
+                    renderTabs();
+                    renderCurrentPage();
+                    if (opt.needRestart && !HiddenConfigSpec.VALUE_DEFAULT.equals(chosen)) {
+                        Toast.makeText(this, "已保存，该底层项建议强停重开豆包输入法以完全生效", Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void renderStatusPage() {
+        // 实时状态卡片
+        mContentContainer.addView(ui.sectionHeader("模块运行状态"));
+        LinearLayout statusCard = ui.card();
+        TextView statusBody = ui.text(
+                "连接状态：" + (mConnected ? "已连接豆包输入法主进程" : "未连接（请弹起一次豆包键盘后点刷新）") + "\n"
+                        + "英文直出触发集：" + (mTriggersInjected ? "已注入 52 字母" : "待触发/已关闭")
+                        + "（生效 " + mEnCount + " 次）\n"
+                        + "中切英原字母上屏：已拦截 " + mCnCount + " 次\n"
+                        + "1234 改切输入法：图标覆盖 " + (mOverlayOk ? "已生效" : "待验证")
+                        + "（切换 " + mSwCount + " 次）\n"
+                        + "顶部栏改造：" + mTopBarStatus + "\n"
+                        + "隐藏配置引擎：" + mHiddenStatus,
+                13, ui.text, false);
+        statusBody.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        statusCard.addView(statusBody);
+
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setPadding(0, ui.dp(4), 0, ui.dp(8));
+
+        TextView refreshBtn = ui.pill("刷新状态", ui.accentSoft, ui.accent);
+        refreshBtn.setOnClickListener(v -> sendQuery());
+        LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp1.rightMargin = ui.dp(8);
+        btnRow.addView(refreshBtn, lp1);
+
+        TextView pushBtn = ui.pill("重新同步配置", ui.surface, ui.text);
+        pushBtn.setOnClickListener(v -> {
+            persistAndPush();
+            Toast.makeText(this, "已重新推送全量配置到豆包进程", Toast.LENGTH_SHORT).show();
+        });
+        LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp2.rightMargin = ui.dp(8);
+        btnRow.addView(pushBtn, lp2);
+
+        TextView resetBtn = ui.pill("重置隐藏项", ui.dark ? 0xFF3A1818 : 0xFFFEE2E2, ui.red);
+        resetBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
+                .setTitle("重置全部隐藏配置")
+                .setMessage("将所有引擎/本地/云控/隐私/调试隐藏配置恢复为「跟随默认」（保留第 1 页核心增强开关），确认继续？")
+                .setPositiveButton("确认重置", (d, w) -> {
+                    mHiddenOverrides.clear();
+                    persistAndPush();
+                    renderTabs();
+                    renderCurrentPage();
+                    Toast.makeText(this, "已清空所有隐藏项覆写", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show());
+        btnRow.addView(resetBtn);
+        statusCard.addView(btnRow);
+        mContentContainer.addView(statusCard);
+
+        // 已覆写清单卡片
+        mContentContainer.addView(ui.sectionHeader("当前已覆写的隐藏配置（" + mHiddenOverrides.size() + " 项）"));
+        LinearLayout ovCard = ui.card();
+        if (mHiddenOverrides.isEmpty()) {
+            TextView empty = ui.text("当前未覆写任何隐藏配置，豆包全部隐藏项均按原厂默认运行。", 12, ui.muted, false);
+            empty.setPadding(0, ui.dp(10), 0, ui.dp(10));
+            ovCard.addView(empty);
+        } else {
+            int idx = 0;
+            for (Map.Entry<String, String> e : mHiddenOverrides.entrySet()) {
+                HiddenConfigSpec.Option opt = HiddenConfigSpec.BY_ID.get(e.getKey());
+                if (opt == null) continue;
+                if (idx++ > 0) ovCard.addView(ui.divider());
+                ovCard.addView(buildOptionRow(opt));
+            }
+        }
+        mContentContainer.addView(ovCard);
+
+        // 诊断轨迹
+        mContentContainer.addView(ui.sectionHeader("最近运行日志"));
+        LinearLayout diagCard = ui.card();
+        TextView traceTv = ui.text((mTrace == null || mTrace.isEmpty()) ? "暂无记录" : mTrace, 11, ui.muted, false);
+        traceTv.setTypeface(Typeface.MONOSPACE);
+        traceTv.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        diagCard.addView(traceTv);
+        mContentContainer.addView(diagCard);
+    }
+
+    private boolean getDirectBool(String id) {
+        if (MainHook.KEY_EN_DIRECT.equals(id)) return mEnDirect;
+        if (MainHook.KEY_CN_TO_EN_RAW.equals(id)) return mCnToEnRaw;
+        if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) return mNum1234ToSwitchIme;
+        if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) return mSwitchImeUsePicker;
+        if (MainHook.KEY_HIDE_TOPBAR_EN.equals(id)) return mHideTopBarEn;
+        if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) return mShrinkTopBarCn;
+        return false;
+    }
+
+    private void setDirectBool(String id, boolean v) {
+        if (MainHook.KEY_EN_DIRECT.equals(id)) mEnDirect = v;
+        else if (MainHook.KEY_CN_TO_EN_RAW.equals(id)) mCnToEnRaw = v;
+        else if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) mNum1234ToSwitchIme = v;
+        else if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) mSwitchImeUsePicker = v;
+        else if (MainHook.KEY_HIDE_TOPBAR_EN.equals(id)) mHideTopBarEn = v;
+        else if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) mShrinkTopBarCn = v;
+    }
+
+    private String getChoiceStoredValue(HiddenConfigSpec.Option opt) {
+        if (MainHook.KEY_TOPBAR_SCALE_PERCENT.equals(opt.id)) {
+            return (mTopBarScalePercent == 80) ? HiddenConfigSpec.VALUE_DEFAULT : String.valueOf(mTopBarScalePercent);
+        }
+        String v = mHiddenOverrides.get(opt.id);
+        return (v == null) ? HiddenConfigSpec.VALUE_DEFAULT : v;
+    }
+
+    private void applyChoiceValue(HiddenConfigSpec.Option opt, String chosen) {
+        if (MainHook.KEY_TOPBAR_SCALE_PERCENT.equals(opt.id)) {
+            if (HiddenConfigSpec.VALUE_DEFAULT.equals(chosen)) {
+                mTopBarScalePercent = 80;
+            } else {
+                try {
+                    mTopBarScalePercent = Integer.parseInt(chosen);
+                } catch (Throwable ignored) {
+                    mTopBarScalePercent = 80;
+                }
+            }
+            return;
+        }
+        if (chosen == null || HiddenConfigSpec.VALUE_DEFAULT.equals(chosen)) {
+            mHiddenOverrides.remove(opt.id);
+        } else {
+            mHiddenOverrides.put(opt.id, chosen);
+        }
+    }
+
+    private String exportOverridesJson() {
+        JSONObject obj = new JSONObject();
+        for (Map.Entry<String, String> e : mHiddenOverrides.entrySet()) {
+            try {
+                obj.put(e.getKey(), e.getValue());
+            } catch (Throwable ignored) {
+            }
+        }
+        return obj.toString();
+    }
+
+    private void importOverridesJson(String json) {
+        mHiddenOverrides.clear();
+        if (json == null || json.isEmpty()) return;
+        try {
+            JSONObject obj = new JSONObject(json);
+            Iterator<String> it = obj.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                String v = obj.optString(k, HiddenConfigSpec.VALUE_DEFAULT);
+                if (v != null && !v.isEmpty() && !HiddenConfigSpec.VALUE_DEFAULT.equals(v)
+                        && HiddenConfigSpec.BY_ID.containsKey(k)) {
+                    mHiddenOverrides.put(k, v);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void loadLocalCache() {
+        SharedPreferences sp = getSharedPreferences(LOCAL_UI_PREF, MODE_PRIVATE);
+        mEnDirect = sp.getBoolean(MainHook.KEY_EN_DIRECT, true);
+        mCnToEnRaw = sp.getBoolean(MainHook.KEY_CN_TO_EN_RAW, true);
+        mNum1234ToSwitchIme = sp.getBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, true);
+        mSwitchImeUsePicker = sp.getBoolean(MainHook.KEY_SWITCH_IME_PICKER, false);
+        mHideTopBarEn = sp.getBoolean(MainHook.KEY_HIDE_TOPBAR_EN, true);
+        mShrinkTopBarCn = sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true);
+        mTopBarScalePercent = sp.getInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, 80);
+        importOverridesJson(sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
+    }
+
+    private void saveLocalCache() {
+        getSharedPreferences(LOCAL_UI_PREF, MODE_PRIVATE).edit()
+                .putLong(ConfigProvider.KEY_CONFIG_REV, System.currentTimeMillis())
+                .putBoolean(MainHook.KEY_EN_DIRECT, mEnDirect)
+                .putBoolean(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw)
+                .putBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme)
+                .putBoolean(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker)
+                .putBoolean(MainHook.KEY_HIDE_TOPBAR_EN, mHideTopBarEn)
+                .putBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn)
+                .putInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent)
+                .putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson())
+                .apply();
+    }
+
+    private void sendQuery() {
+        Intent i = new Intent(MainHook.ACTION_QUERY_STATE);
+        i.setPackage(MainHook.TARGET_PKG);
+        sendBroadcast(i);
+    }
+
+    private void persistAndPush() {
+        saveLocalCache();
+        Intent i = new Intent(MainHook.ACTION_SET_CONFIG);
+        i.setPackage(MainHook.TARGET_PKG);
+        i.putExtra(MainHook.KEY_EN_DIRECT, mEnDirect);
+        i.putExtra(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw);
+        i.putExtra(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme);
+        i.putExtra(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker);
+        i.putExtra(MainHook.KEY_HIDE_TOPBAR_EN, mHideTopBarEn);
+        i.putExtra(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn);
+        i.putExtra(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent);
+        i.putExtra(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson());
+        sendBroadcast(i);
+    }
+
+    private void applyRemoteState(Intent intent) {
+        mConnected = intent.getBooleanExtra("active", false);
+        mEnDirect = intent.getBooleanExtra(MainHook.KEY_EN_DIRECT, mEnDirect);
+        mCnToEnRaw = intent.getBooleanExtra(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw);
+        mNum1234ToSwitchIme = intent.getBooleanExtra(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme);
+        mSwitchImeUsePicker = intent.getBooleanExtra(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker);
+        mHideTopBarEn = intent.getBooleanExtra(MainHook.KEY_HIDE_TOPBAR_EN, mHideTopBarEn);
+        mShrinkTopBarCn = intent.getBooleanExtra(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn);
+        mTopBarScalePercent = intent.getIntExtra(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent);
+        String json = intent.getStringExtra(MainHook.KEY_HIDDEN_OVERRIDES_JSON);
+        if (json != null) {
+            importOverridesJson(json);
+        }
+        saveLocalCache();
+
+        mTriggersInjected = intent.getBooleanExtra("triggers_injected", false);
+        mOverlayOk = intent.getBooleanExtra("overlay_verified", false);
+        mEnCount = intent.getIntExtra("en_direct_apply_count", 0);
+        mCnCount = intent.getIntExtra("cn_to_en_commit_count", 0);
+        mSwCount = intent.getIntExtra("switch_ime_count", 0);
+        String tb = intent.getStringExtra("topbar_status");
+        if (tb != null) mTopBarStatus = tb;
+        String hs = intent.getStringExtra("hidden_status");
+        if (hs != null) mHiddenStatus = hs;
+        String tr = intent.getStringExtra("trace");
+        if (tr != null) mTrace = tr;
+
+        if (mConnected) {
+            mStatusBadge.setText("已生效");
+            mStatusBadge.setTextColor(ui.green);
+            mStatusBadge.setBackground(ui.rounded(ui.dark ? 0xFF132E1C : 0xFFE6F8ED, 0, 999));
+        }
+        renderTabs();
+        renderCurrentPage();
+    }
+}
