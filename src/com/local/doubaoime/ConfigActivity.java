@@ -42,6 +42,7 @@ public class ConfigActivity extends Activity {
 
     private HyperUi ui;
     private TextView mStatusBadge;
+    private TextView mRestartBtn;
     private LinearLayout mTabContainer;
     private LinearLayout mContentContainer;
     private ScrollView mContentScroll;
@@ -57,7 +58,6 @@ public class ConfigActivity extends Activity {
     private boolean mCnToEnRaw = true;
     private boolean mNum1234ToSwitchIme = true;
     private boolean mSwitchImeUsePicker = false;
-    private boolean mHideTopBarEn = true;
     private boolean mShrinkTopBarCn = true;
     private int mTopBarScalePercent = 80;
 
@@ -150,6 +150,13 @@ public class ConfigActivity extends Activity {
         tlp.rightMargin = ui.dp(6);
         header.addView(themeBtn, tlp);
 
+        mRestartBtn = ui.pill("重启", ui.accentSoft, ui.accent);
+        mRestartBtn.setOnClickListener(v -> triggerRestartScopedApps(mRestartBtn));
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rlp.rightMargin = ui.dp(6);
+        header.addView(mRestartBtn, rlp);
+
         mStatusBadge = ui.pill("未连接", ui.surface, ui.muted);
         mStatusBadge.setOnClickListener(v -> {
             sendQuery();
@@ -160,7 +167,7 @@ public class ConfigActivity extends Activity {
 
         // 搜索框
         mSearchInput = new EditText(this);
-        mSearchInput.setHint("搜索全部 83 项配置（名称 / 行为说明 / 底层键名）");
+        mSearchInput.setHint("搜索全部 " + HiddenConfigSpec.ALL_OPTIONS.size() + " 项配置（名称 / 行为说明 / 底层键名）");
         mSearchInput.setHintTextColor(ui.muted);
         mSearchInput.setTextColor(ui.text);
         mSearchInput.setTextSize(13);
@@ -288,7 +295,7 @@ public class ConfigActivity extends Activity {
         String tip;
         switch (page) {
             case HiddenConfigSpec.PAGE_CORE:
-                tip = "本页为模块核心体验改造：包含英文直出、中切英原字母、1234 改切输入法，以及顶部工具/候选栏在英文模式隐藏与中文模式缩高 20%。修改即实时生效。";
+                tip = "本页为模块核心体验改造：包含英文直出、中切英原字母、1234 改切输入法，以及顶部工具/候选栏中英统一缩高 20% 与配套组件等比缩放。";
                 break;
             case HiddenConfigSpec.PAGE_ENGINE:
                 tip = "本页暴露豆包 C++ 底层引擎（liboime-config.so）与云端候选/联想调优参数。所有项默认「跟随默认」，仅覆写你主动修改的项，随时可恢复默认。";
@@ -421,6 +428,9 @@ public class ConfigActivity extends Activity {
             sw.setOnCheckedChangeListener((b, checked) -> {
                 setDirectBool(opt.id, checked);
                 persistAndPush();
+                if (opt.needRestart) {
+                    Toast.makeText(this, "已保存，点右上角「重启」立即生效", Toast.LENGTH_SHORT).show();
+                }
             });
             LinearLayout row = ui.switchRow(opt.badge, opt.badgeColor, opt.title, opt.detailDesc, sw);
             return row;
@@ -509,7 +519,7 @@ public class ConfigActivity extends Activity {
                     renderTabs();
                     renderCurrentPage();
                     if (opt.needRestart && !HiddenConfigSpec.VALUE_DEFAULT.equals(chosen)) {
-                        Toast.makeText(this, "已保存，该底层项建议强停重开豆包输入法以完全生效", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "已保存，点右上角「重启」即可生效", Toast.LENGTH_SHORT).show();
                     }
                 })
                 .setNegativeButton("取消", null)
@@ -553,6 +563,13 @@ public class ConfigActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp2.rightMargin = ui.dp(8);
         btnRow.addView(pushBtn, lp2);
+
+        TextView restartStatusBtn = ui.pill("重启作用域", ui.accentSoft, ui.accent);
+        restartStatusBtn.setOnClickListener(v -> triggerRestartScopedApps(restartStatusBtn));
+        LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp3.rightMargin = ui.dp(8);
+        btnRow.addView(restartStatusBtn, lp3);
 
         TextView resetBtn = ui.pill("重置隐藏项", ui.dark ? 0xFF3A1818 : 0xFFFEE2E2, ui.red);
         resetBtn.setOnClickListener(v -> new AlertDialog.Builder(this)
@@ -604,7 +621,6 @@ public class ConfigActivity extends Activity {
         if (MainHook.KEY_CN_TO_EN_RAW.equals(id)) return mCnToEnRaw;
         if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) return mNum1234ToSwitchIme;
         if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) return mSwitchImeUsePicker;
-        if (MainHook.KEY_HIDE_TOPBAR_EN.equals(id)) return mHideTopBarEn;
         if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) return mShrinkTopBarCn;
         return false;
     }
@@ -614,7 +630,6 @@ public class ConfigActivity extends Activity {
         else if (MainHook.KEY_CN_TO_EN_RAW.equals(id)) mCnToEnRaw = v;
         else if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) mNum1234ToSwitchIme = v;
         else if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) mSwitchImeUsePicker = v;
-        else if (MainHook.KEY_HIDE_TOPBAR_EN.equals(id)) mHideTopBarEn = v;
         else if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) mShrinkTopBarCn = v;
     }
 
@@ -675,30 +690,45 @@ public class ConfigActivity extends Activity {
         }
     }
 
+    @SuppressWarnings("deprecation")
+    static SharedPreferences openConfigPrefs(Context ctx) {
+        try {
+            return ctx.getSharedPreferences(LOCAL_UI_PREF, Context.MODE_WORLD_READABLE);
+        } catch (SecurityException ignored) {
+            return ctx.getSharedPreferences(LOCAL_UI_PREF, Context.MODE_PRIVATE);
+        }
+    }
+
+    private void triggerRestartScopedApps(TextView btn) {
+        HyperUi.restartScopedApps(this, btn, this::persistAndPush, () -> {
+            if (mStatusBadge != null) {
+                mStatusBadge.postDelayed(this::sendQuery, 900L);
+            }
+        });
+    }
+
     private void loadLocalCache() {
-        SharedPreferences sp = getSharedPreferences(LOCAL_UI_PREF, MODE_PRIVATE);
+        SharedPreferences sp = openConfigPrefs(this);
         mEnDirect = sp.getBoolean(MainHook.KEY_EN_DIRECT, true);
         mCnToEnRaw = sp.getBoolean(MainHook.KEY_CN_TO_EN_RAW, true);
         mNum1234ToSwitchIme = sp.getBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, true);
         mSwitchImeUsePicker = sp.getBoolean(MainHook.KEY_SWITCH_IME_PICKER, false);
-        mHideTopBarEn = sp.getBoolean(MainHook.KEY_HIDE_TOPBAR_EN, true);
         mShrinkTopBarCn = sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true);
         mTopBarScalePercent = sp.getInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, 80);
         importOverridesJson(sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
     }
 
     private void saveLocalCache() {
-        getSharedPreferences(LOCAL_UI_PREF, MODE_PRIVATE).edit()
+        openConfigPrefs(this).edit()
                 .putLong(ConfigProvider.KEY_CONFIG_REV, System.currentTimeMillis())
                 .putBoolean(MainHook.KEY_EN_DIRECT, mEnDirect)
                 .putBoolean(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw)
                 .putBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme)
                 .putBoolean(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker)
-                .putBoolean(MainHook.KEY_HIDE_TOPBAR_EN, mHideTopBarEn)
                 .putBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn)
                 .putInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent)
                 .putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson())
-                .apply();
+                .commit();
     }
 
     private void sendQuery() {
@@ -715,7 +745,6 @@ public class ConfigActivity extends Activity {
         i.putExtra(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw);
         i.putExtra(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme);
         i.putExtra(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker);
-        i.putExtra(MainHook.KEY_HIDE_TOPBAR_EN, mHideTopBarEn);
         i.putExtra(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn);
         i.putExtra(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent);
         i.putExtra(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson());
@@ -728,7 +757,6 @@ public class ConfigActivity extends Activity {
         mCnToEnRaw = intent.getBooleanExtra(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw);
         mNum1234ToSwitchIme = intent.getBooleanExtra(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme);
         mSwitchImeUsePicker = intent.getBooleanExtra(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker);
-        mHideTopBarEn = intent.getBooleanExtra(MainHook.KEY_HIDE_TOPBAR_EN, mHideTopBarEn);
         mShrinkTopBarCn = intent.getBooleanExtra(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn);
         mTopBarScalePercent = intent.getIntExtra(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent);
         String json = intent.getStringExtra(MainHook.KEY_HIDDEN_OVERRIDES_JSON);

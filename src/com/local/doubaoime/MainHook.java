@@ -40,6 +40,7 @@ import java.util.zip.ZipOutputStream;
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.IXposedHookZygoteInit;
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage;
@@ -77,7 +78,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public static final String KEY_CN_TO_EN_RAW = "cn_to_en_commit_raw";
     public static final String KEY_NUM1234_TO_SWITCH_IME = "num1234_to_switch_ime";
     public static final String KEY_SWITCH_IME_PICKER = "switch_ime_use_picker";
-    public static final String KEY_HIDE_TOPBAR_EN = "hide_topbar_in_english";
     public static final String KEY_SHRINK_TOPBAR_CN = "shrink_topbar_in_chinese";
     public static final String KEY_TOPBAR_SCALE_PERCENT = "topbar_scale_percent";
     public static final String KEY_HIDDEN_OVERRIDES_JSON = "hidden_overrides_json";
@@ -95,7 +95,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile boolean sEnableCnToEnRaw = true;
     private static volatile boolean sEnable1234ToSwitchIme = true;
     private static volatile boolean sSwitchImeUsePicker = false;
-    private static volatile boolean sHideTopBarInEnglish = true;
     private static volatile boolean sShrinkTopBarInChinese = true;
     private static volatile int sTopBarScalePercent = 80;
     private static volatile long sLastPulledConfigRev = 0L;
@@ -269,6 +268,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                             sImeServiceRef = new WeakReference<>(svc);
                             initContext(svc.getApplicationContext());
                             pullConfigFromProvider(svc.getApplicationContext(), "onStartInputView");
+                            pullConfigFromXSharedPrefs(svc.getApplicationContext(), "onStartInputView");
                             if (sEnableEnDirect && !sTriggersInjected) {
                                 applyEnglishDirectTriggers("onStartInputView");
                             }
@@ -372,12 +372,9 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             "skin/default/style.xml",
             "skin/default/land/style.xml"
     };
-    private static final String ENGLISH26_LAYOUT_TARGET =
-            "skin/default/layout/input_kbd_english26.xml";
 
     private static boolean needsSkinOverlay() {
         return sEnable1234ToSwitchIme
-                || sHideTopBarInEnglish
                 || (sShrinkTopBarInChinese && sTopBarScalePercent < 100);
     }
 
@@ -390,14 +387,13 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             return;
         }
         boolean want1234 = sEnable1234ToSwitchIme;
-        boolean wantEnHide = sHideTopBarInEnglish;
-        float wantCnScale = (sShrinkTopBarInChinese && sTopBarScalePercent < 100)
+        float wantBarScale = (sShrinkTopBarInChinese && sTopBarScalePercent < 100)
                 ? (sTopBarScalePercent / 100f)
                 : 1.0f;
         try {
             File overlayApk = sCachedOverlayApk;
             if (overlayApk == null || !overlayApk.isFile()) {
-                overlayApk = buildRuntimeSkinOverlayApk(ctx, am, apkPath, want1234, wantEnHide, wantCnScale);
+                overlayApk = buildRuntimeSkinOverlayApk(ctx, am, apkPath, want1234, wantBarScale);
                 if (overlayApk == null || !overlayApk.isFile()) {
                     logTrace("overlay skip(" + source + "): runtime overlay build returned null");
                     return;
@@ -410,15 +406,14 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sOverlaidAssets.put(am, Boolean.TRUE);
 
             boolean num1234Ok = !want1234 || verifyAssetContains(am, NUM1234_SKIN_TARGETS[0], SkinXmlPatcher.SWITCH_IME_GLYPH);
-            boolean styleOk = (!wantEnHide && wantCnScale >= 0.995f)
-                    || verifyStyleOverlayEffective(am, wantEnHide, wantCnScale);
-            boolean enLayoutOk = !wantEnHide || verifyAssetContains(am, ENGLISH26_LAYOUT_TARGET, SkinXmlPatcher.EN_BOARD_CLASS);
+            boolean styleOk = (wantBarScale >= 0.995f)
+                    || verifyStyleOverlayEffective(am, wantBarScale);
 
-            sAssetOverlayVerified = num1234Ok && styleOk && enLayoutOk;
-            TopBarController.onSkinOverlayReady(wantEnHide && styleOk && enLayoutOk, styleOk ? wantCnScale : 1.0f);
+            sAssetOverlayVerified = num1234Ok && styleOk;
+            TopBarController.onSkinOverlayReady(styleOk ? wantBarScale : 1.0f);
             logTrace("overlay(" + source + ") am=" + Integer.toHexString(System.identityHashCode(am))
                     + " cookie=" + cookie
-                    + " 1234=" + num1234Ok + " style=" + styleOk + " en26=" + enLayoutOk);
+                    + " 1234=" + num1234Ok + " style=" + styleOk);
         } catch (Throwable t) {
             logTrace("overlay(" + source + ") err: " + t);
         }
@@ -426,7 +421,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     private static File buildRuntimeSkinOverlayApk(
             Context ctx, AssetManager am, String moduleApkPath,
-            boolean want1234, boolean wantEnHide, float wantCnScale) throws Exception {
+            boolean want1234, float wantBarScale) throws Exception {
         java.util.LinkedHashMap<String, byte[]> entries = new java.util.LinkedHashMap<>();
 
         if (want1234) {
@@ -440,22 +435,13 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             }
         }
 
-        if (wantEnHide || wantCnScale < 0.995f) {
+        if (wantBarScale < 0.995f) {
             for (String path : STYLE_SKIN_TARGETS) {
                 String orig = readAssetUtf8(am, path);
                 if (orig == null) continue;
-                String patched = SkinXmlPatcher.patchStyleXml(orig, wantCnScale, wantEnHide);
+                String patched = SkinXmlPatcher.patchStyleXml(orig, wantBarScale);
                 if (patched != null) {
                     entries.put(path, patched.getBytes(StandardCharsets.UTF_8));
-                }
-            }
-            if (wantEnHide) {
-                String origEn = readAssetUtf8(am, ENGLISH26_LAYOUT_TARGET);
-                if (origEn != null) {
-                    String patchedEn = SkinXmlPatcher.patchEnglish26LayoutXml(origEn, true);
-                    if (patchedEn != null) {
-                        entries.put(ENGLISH26_LAYOUT_TARGET, patchedEn.getBytes(StandardCharsets.UTF_8));
-                    }
                 }
             }
         }
@@ -490,13 +476,10 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         return outFile;
     }
 
-    private static boolean verifyStyleOverlayEffective(AssetManager am, boolean wantEnHide, float wantCnScale) {
+    private static boolean verifyStyleOverlayEffective(AssetManager am, float wantBarScale) {
         String content = readAssetUtf8(am, STYLE_SKIN_TARGETS[0]);
         if (content == null) return false;
-        if (wantEnHide && !content.contains(SkinXmlPatcher.EN_ADAPTIVE_CLASS)) {
-            return false;
-        }
-        if (wantCnScale < 0.995f && content.contains("padding1x=\"0,57,0,1.25\"")) {
+        if (wantBarScale < 0.995f && content.contains("padding1x=\"0,57,0,1.25\"")) {
             return false;
         }
         return true;
@@ -797,6 +780,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         sAppContext = ctx;
         loadPrefs(ctx);
         pullConfigFromProvider(ctx, "initContext");
+        pullConfigFromXSharedPrefs(ctx, "initContext");
         if (!sReceiverRegistered) {
             sReceiverRegistered = true;
             IntentFilter filter = new IntentFilter();
@@ -826,13 +810,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                         if (intent.hasExtra(KEY_SWITCH_IME_PICKER)) {
                             sSwitchImeUsePicker = intent.getBooleanExtra(KEY_SWITCH_IME_PICKER, false);
                         }
-                        if (intent.hasExtra(KEY_HIDE_TOPBAR_EN)) {
-                            boolean v = intent.getBooleanExtra(KEY_HIDE_TOPBAR_EN, true);
-                            if (v != sHideTopBarInEnglish) {
-                                sHideTopBarInEnglish = v;
-                                changedTopBar = true;
-                            }
-                        }
                         if (intent.hasExtra(KEY_SHRINK_TOPBAR_CN)) {
                             boolean v = intent.getBooleanExtra(KEY_SHRINK_TOPBAR_CN, true);
                             if (v != sShrinkTopBarInChinese) {
@@ -856,13 +833,12 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                             applyEnglishDirectTriggers("configChanged");
                         }
                         if (changedTopBar) {
-                            TopBarController.updateConfig(sHideTopBarInEnglish, sShrinkTopBarInChinese, sTopBarScalePercent);
+                            TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
                         }
                         logTrace("config updated enDirect=" + sEnableEnDirect
                                 + " cn2enRaw=" + sEnableCnToEnRaw
                                 + " 1234SwitchIme=" + sEnable1234ToSwitchIme
-                                + " topBarEnHide=" + sHideTopBarInEnglish
-                                + " topBarCnScale=" + (sShrinkTopBarInChinese ? sTopBarScalePercent : 100) + "%"
+                                + " topBarScale=" + (sShrinkTopBarInChinese ? sTopBarScalePercent : 100) + "%"
                                 + " hiddenOverrides=" + HiddenConfigHook.getActiveOverrideCount());
                         broadcastState(context);
                     } else if (ACTION_QUERY_STATE.equals(action)) {
@@ -893,7 +869,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sLastPulledConfigRev = rev;
 
             boolean oldEn = sEnableEnDirect;
-            boolean oldHide = sHideTopBarInEnglish;
             boolean oldShrink = sShrinkTopBarInChinese;
             int oldScale = sTopBarScalePercent;
 
@@ -901,7 +876,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sEnableCnToEnRaw = b.getBoolean(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw);
             sEnable1234ToSwitchIme = b.getBoolean(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme);
             sSwitchImeUsePicker = b.getBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
-            sHideTopBarInEnglish = b.getBoolean(KEY_HIDE_TOPBAR_EN, sHideTopBarInEnglish);
             sShrinkTopBarInChinese = b.getBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
             sTopBarScalePercent = Math.max(60, Math.min(100, b.getInt(KEY_TOPBAR_SCALE_PERCENT, sTopBarScalePercent)));
             String json = b.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}");
@@ -910,11 +884,46 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             if (oldEn != sEnableEnDirect) {
                 applyEnglishDirectTriggers("providerSync");
             }
-            if (oldHide != sHideTopBarInEnglish || oldShrink != sShrinkTopBarInChinese || oldScale != sTopBarScalePercent) {
-                TopBarController.updateConfig(sHideTopBarInEnglish, sShrinkTopBarInChinese, sTopBarScalePercent);
+            if (oldShrink != sShrinkTopBarInChinese || oldScale != sTopBarScalePercent) {
+                TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
             }
             logTrace("providerSync(" + source + ") rev=" + rev + " hidden=" + HiddenConfigHook.getActiveOverrideCount());
-        } catch (Throwable ignored) {
+        } catch (Throwable t) {
+            logTrace("providerSync(" + source + ") err: " + t.getMessage());
+        }
+    }
+
+    private static void pullConfigFromXSharedPrefs(Context ctx, String source) {
+        if (ctx == null) return;
+        try {
+            XSharedPreferences xsp = new XSharedPreferences(MODULE_PKG, ConfigActivity.LOCAL_UI_PREF);
+            xsp.reload();
+            long rev = xsp.getLong(ConfigProvider.KEY_CONFIG_REV, 0L);
+            if (rev <= 0L || rev <= sLastPulledConfigRev) return;
+            sLastPulledConfigRev = rev;
+
+            boolean oldEn = sEnableEnDirect;
+            boolean oldShrink = sShrinkTopBarInChinese;
+            int oldScale = sTopBarScalePercent;
+
+            sEnableEnDirect = xsp.getBoolean(KEY_EN_DIRECT, sEnableEnDirect);
+            sEnableCnToEnRaw = xsp.getBoolean(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw);
+            sEnable1234ToSwitchIme = xsp.getBoolean(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme);
+            sSwitchImeUsePicker = xsp.getBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
+            sShrinkTopBarInChinese = xsp.getBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
+            sTopBarScalePercent = Math.max(60, Math.min(100, xsp.getInt(KEY_TOPBAR_SCALE_PERCENT, sTopBarScalePercent)));
+            String json = xsp.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}");
+            HiddenConfigHook.applyLiveUpdate(json);
+            savePrefs(ctx);
+            if (oldEn != sEnableEnDirect) {
+                applyEnglishDirectTriggers("xspSync");
+            }
+            if (oldShrink != sShrinkTopBarInChinese || oldScale != sTopBarScalePercent) {
+                TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
+            }
+            logTrace("xspSync(" + source + ") rev=" + rev + " hidden=" + HiddenConfigHook.getActiveOverrideCount());
+        } catch (Throwable t) {
+            logTrace("xspSync(" + source + ") err: " + t.getMessage());
         }
     }
 
@@ -925,10 +934,9 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sEnableCnToEnRaw = sp.getBoolean(KEY_CN_TO_EN_RAW, true);
             sEnable1234ToSwitchIme = sp.getBoolean(KEY_NUM1234_TO_SWITCH_IME, true);
             sSwitchImeUsePicker = sp.getBoolean(KEY_SWITCH_IME_PICKER, false);
-            sHideTopBarInEnglish = sp.getBoolean(KEY_HIDE_TOPBAR_EN, true);
             sShrinkTopBarInChinese = sp.getBoolean(KEY_SHRINK_TOPBAR_CN, true);
             sTopBarScalePercent = sp.getInt(KEY_TOPBAR_SCALE_PERCENT, 80);
-            TopBarController.updateConfig(sHideTopBarInEnglish, sShrinkTopBarInChinese, sTopBarScalePercent);
+            TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
             HiddenConfigHook.loadFromJson(sp.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}"));
         } catch (Throwable ignored) {
         }
@@ -942,11 +950,10 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     .putBoolean(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw)
                     .putBoolean(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme)
                     .putBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker)
-                    .putBoolean(KEY_HIDE_TOPBAR_EN, sHideTopBarInEnglish)
                     .putBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese)
                     .putInt(KEY_TOPBAR_SCALE_PERCENT, sTopBarScalePercent)
                     .putString(KEY_HIDDEN_OVERRIDES_JSON, HiddenConfigHook.exportToJson())
-                    .apply();
+                    .commit();
         } catch (Throwable ignored) {
         }
     }
@@ -960,7 +967,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             out.putExtra(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw);
             out.putExtra(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme);
             out.putExtra(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
-            out.putExtra(KEY_HIDE_TOPBAR_EN, sHideTopBarInEnglish);
             out.putExtra(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
             out.putExtra(KEY_TOPBAR_SCALE_PERCENT, sTopBarScalePercent);
             out.putExtra(KEY_HIDDEN_OVERRIDES_JSON, HiddenConfigHook.exportToJson());

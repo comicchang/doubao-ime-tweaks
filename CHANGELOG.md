@@ -3,6 +3,7 @@
 ## 1.2.1 (2026-12-11)
 - 重构顶部栏缩高/隐藏为 **C++ 皮肤 + Java `InputViewModel` 单一真源 1:1 对齐**，彻底移除负 `topMargin` 方案，解决布局回弹闪跳、灰边错位与按钮遮挡按键区问题。
 - 扩展 `SkinXmlPatcher` 运行期补丁：同步缩放 `style.xml` / `land/style.xml` 顶部 `padding1x`，并为 `input_kbd_english26.xml` 独立克隆 `cls_input_kbd_en_adaptive`（避免被 C++ `SyncPinyinEditorLayout` 覆写），补充全套 JVM 单测。
+- 同步适配 `ImeToolBarContainer`（跨平台粘贴、本机剪贴板快捷粘贴与提示条）的等比缩放、满宽重排与英文隐藏态自动展开/收起，使跨平台粘贴条字体与候选栏保持一致。
 - 修复多 `AssetManager` 实例场景（`App.onCreate` / `ImeService.onCreate` / `KeyboardJni.beginKeyboardStartup`）下运行期皮肤叠加被跳过的问题；完善英文 26 键面板检测（结合 `getCurrentKbdType`、`IsEnglishKeyboard` 与 `getBoardEventName`）。
 
 ## 1.2.0 (2026-12-11)

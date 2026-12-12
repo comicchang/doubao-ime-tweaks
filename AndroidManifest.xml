@@ -11,17 +11,21 @@
     <application
         android:allowBackup="false"
         android:label="豆包输入法增强"
-        android:icon="@drawable/ic_launcher">
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher">
 
         <meta-data
             android:name="xposedmodule"
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="豆包输入法增强：英文直出、中切英原字母、1234 改切输入法、顶部栏英文隐藏/中文减高 20% 及全量隐藏配置控制" />
+            android:value="豆包输入法增强：英文直出、中切英原字母、1234 改切输入法、顶部栏中英统一减高 20% 及全量隐藏配置控制" />
         <meta-data
             android:name="xposedminversion"
-            android:value="82" />
+            android:value="93" />
+        <meta-data
+            android:name="xposedsharedprefs"
+            android:value="true" />
         <meta-data
             android:name="xposedscope"
             android:resource="@array/xposedscope" />

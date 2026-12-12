@@ -19,6 +19,18 @@ public class XSharedPreferences {
         return defValue;
     }
 
+    public int getInt(String key, int defValue) {
+        return defValue;
+    }
+
+    public long getLong(String key, long defValue) {
+        return defValue;
+    }
+
+    public String getString(String key, String defValue) {
+        return defValue;
+    }
+
     public Set<String> getStringSet(String key, Set<String> defValues) {
         return defValues;
     }

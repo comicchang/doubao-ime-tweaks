@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72" width="256" height="256" role="img" aria-label="DoubaoImeTweaks App Icon">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="108" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2E1065" />
+      <stop offset="55%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#38BDF8" />
+    </linearGradient>
+    <radialGradient id="sheen" cx="28" cy="24" r="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.0" />
+    </radialGradient>
+    <clipPath id="squircle">
+      <rect x="18" y="18" width="72" height="72" rx="17" ry="17" />
+    </clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect x="0" y="0" width="108" height="108" fill="url(#bg)" />
+    <rect x="0" y="0" width="108" height="108" fill="url(#sheen)" />
+    <g>
+      <rect x="24" y="43" width="60" height="36" rx="6" fill="#000000" fill-opacity="0.16" />
+      <rect x="24" y="40" width="60" height="36" rx="6" fill="#FFFFFF" />
+      <g fill="#4F46E5"><rect x="29" y="46" width="12" height="8" rx="2"/><rect x="43" y="46" width="12" height="8" rx="2"/><rect x="57" y="46" width="12" height="8" rx="2"/><rect x="71" y="46" width="8" height="8" rx="2"/></g>
+      <g fill="#6366F1"><rect x="29" y="57" width="15" height="7" rx="2"/><rect x="46" y="57" width="16" height="7" rx="2"/></g>
+      <rect x="64" y="57" width="15" height="7" rx="2" fill="#06B6D4" />
+      <rect x="37" y="67" width="34" height="5" rx="2.5" fill="#312E81" />
+      <rect x="27" y="30" width="34" height="7" rx="3.5" fill="#E0E7FF" />
+      <path fill="#FDE047" d="M73,22 L75.0,28.0 L81,30 L75.0,32.0 L73,38 L71.0,32.0 L65,30 L71.0,28.0 Z" />
+    </g>
+  </g>
+</svg>

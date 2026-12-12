@@ -29,14 +29,13 @@ public class ConfigProvider extends ContentProvider {
         if (!METHOD_GET_CONFIG.equals(method)) return null;
         Context ctx = getContext();
         if (ctx == null) return null;
-        SharedPreferences sp = ctx.getSharedPreferences(ConfigActivity.LOCAL_UI_PREF, Context.MODE_PRIVATE);
+        SharedPreferences sp = ConfigActivity.openConfigPrefs(ctx);
         Bundle out = new Bundle();
         out.putLong(KEY_CONFIG_REV, sp.getLong(KEY_CONFIG_REV, 0L));
         out.putBoolean(MainHook.KEY_EN_DIRECT, sp.getBoolean(MainHook.KEY_EN_DIRECT, true));
         out.putBoolean(MainHook.KEY_CN_TO_EN_RAW, sp.getBoolean(MainHook.KEY_CN_TO_EN_RAW, true));
         out.putBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, sp.getBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, true));
         out.putBoolean(MainHook.KEY_SWITCH_IME_PICKER, sp.getBoolean(MainHook.KEY_SWITCH_IME_PICKER, false));
-        out.putBoolean(MainHook.KEY_HIDE_TOPBAR_EN, sp.getBoolean(MainHook.KEY_HIDE_TOPBAR_EN, true));
         out.putBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true));
         out.putInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, sp.getInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, 80));
         out.putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
