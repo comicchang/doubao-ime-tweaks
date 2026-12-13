@@ -818,6 +818,17 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         return svc;
     }
 
+    static int getImeNavigationBarColor() {
+        try {
+            InputMethodService svc = sImeServiceRef.get();
+            if (svc != null && svc.getWindow() != null && svc.getWindow().getWindow() != null) {
+                return svc.getWindow().getWindow().getNavigationBarColor();
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
     static void hideSoftInputNow(String reason) {
         try {
             InputMethodService svc = resolveImeService(sKeyboardJniClass);

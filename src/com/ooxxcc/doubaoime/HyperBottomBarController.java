@@ -1,16 +1,22 @@
 package com.ooxxcc.doubaoime;
 
+import android.app.Dialog;
 import android.content.res.Resources;
 import android.graphics.Canvas;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.LayerDrawable;
+import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
+import android.view.Window;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.PopupWindow;
 
 import java.lang.ref.WeakReference;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.Map;
 import java.util.WeakHashMap;
@@ -51,10 +57,13 @@ public final class HyperBottomBarController implements View.OnLayoutChangeListen
     private static volatile int sGlassBlurRadius = 20;
 
     private static volatile boolean sHooksInstalled = false;
+    private static volatile boolean sBottomWhitelistPatched = false;
     private static volatile boolean sBlurBroken = false;
     private static volatile int sLastStockPx = 0;
     private static volatile int sLastAppliedPx = 0;
     private static volatile boolean sLastGlassActive = false;
+    private static volatile int sLastNavBarColor = 0;
+    private static volatile Class<?> sInjectorClass = null;
 
     private static final Map<ViewGroup, HyperBottomBarController> ATTACHED = new WeakHashMap<>();
     private static volatile WeakReference<ViewGroup> sLiveAreaRef = new WeakReference<>(null);
@@ -95,11 +104,15 @@ public final class HyperBottomBarController implements View.OnLayoutChangeListen
         if (!sHooksInstalled) {
             return "未检测到 HyperOS 全面屏底栏注入入口";
         }
-        String compactStr = sCompactEnabled
+        String compactStr = !sBottomWhitelistPatched
+                ? "正在等待注入 HyperOS 原生底栏白名单"
+                : (sCompactEnabled
                 ? (sLastAppliedPx > 0
-                ? ("已瘦身 " + sLastStockPx + "px->" + sLastAppliedPx + "px(" + sTargetDp + "dp)")
-                : ("已开启(" + sTargetDp + "dp，等待弹起键盘)"))
-                : "已关闭(原厂 55dp)";
+                ? ("原生底栏已解锁并瘦身 " + sLastStockPx + "px->" + sLastAppliedPx + "px(" + sTargetDp + "dp)")
+                : ("原生底栏已解锁(瘦身 " + sTargetDp + "dp 待弹起)"))
+                : (sLastStockPx > 0
+                ? ("原生底栏已解锁(原厂 " + sLastStockPx + "px)")
+                : "原生底栏已解锁(原厂高度，等待弹起键盘)"));
         String glassStr = !sGlassEnabled
                 ? "毛玻璃关"
                 : (sBlurBroken ? "毛玻璃不可用(系统缺接口)"
@@ -112,6 +125,20 @@ public final class HyperBottomBarController implements View.OnLayoutChangeListen
         try {
             Class<?> injector = Class.forName(
                     "android.inputmethodservice.InputMethodServiceInjector", false, loader);
+            sInjectorClass = injector;
+
+            // 第一层白名单解锁：HyperOS InputMethodServiceInjector 仅对 4 家内置输入法开放全面屏底栏
+            // （讯飞/搜狗/百度/小米），将豆包加入 sImeMinVersionSupport 即可由系统原生加载 com.miui.phrase 底栏与按钮。
+            patchImeWhitelist(injector, "InputMethodServiceInjector");
+
+            // 第二层白名单解锁：com.miui.phrase 动态加载后，InputMethodBottomManager 内部还有一份同名白名单，
+            // 在 reflectModule 首次调用该类之前向其写入豆包并复位缓存标志，同时放行切输入法全量列表与小爱防误触。
+            hookReflectModuleForBottomManager(injector);
+
+            // 底栏配色跟随豆包深浅色皮肤 + Edge-to-Edge 贴底兜底（参考 XGboard / HyperClipFix）
+            hookNavBarColorSync(injector, loader);
+            hookEdgeToEdgeWindow();
+
             int hooked = 0;
             for (Method m : injector.getDeclaredMethods()) {
                 if (!"addMiuiBottomView".equals(m.getName())) continue;
@@ -126,11 +153,19 @@ public final class HyperBottomBarController implements View.OnLayoutChangeListen
                 final int idx = areaIdx;
                 XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        patchImeWhitelist(injector, "addMiuiBottomView.before");
+                    }
+
+                    @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
                             if (param.args != null && idx < param.args.length
                                     && param.args[idx] instanceof ViewGroup) {
-                                attach((ViewGroup) param.args[idx]);
+                                ViewGroup area = (ViewGroup) param.args[idx];
+                                MainHook.logTrace("HyperBottomBar attached: children=" + area.getChildCount());
+                                applyBottomColorFromNavBar(injector);
+                                attach(area);
                             }
                         } catch (Throwable t) {
                             MainHook.logTrace("HyperBottomBar attach err: " + t.getMessage());
@@ -142,12 +177,209 @@ public final class HyperBottomBarController implements View.OnLayoutChangeListen
             if (hooked > 0) {
                 sHooksInstalled = true;
                 hookPopups();
-                MainHook.logTrace("HyperBottomBar hooks ready: methods=" + hooked);
+                MainHook.logTrace("HyperBottomBar hooks ready: methods=" + hooked
+                        + " whitelist=" + sBottomWhitelistPatched);
             } else {
                 MainHook.logTrace("HyperBottomBar: addMiuiBottomView not found");
             }
         } catch (Throwable t) {
             MainHook.logTrace("HyperBottomBar unavailable: " + t.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void patchImeWhitelist(Class<?> cls, String tag) {
+        if (cls == null) return;
+        try {
+            Field mapField = cls.getDeclaredField("sImeMinVersionSupport");
+            mapField.setAccessible(true);
+            Object mapObj = mapField.get(null);
+            if (mapObj instanceof Map) {
+                Map<Object, Object> map = (Map<Object, Object>) mapObj;
+                if (!map.containsKey(MainHook.TARGET_PKG)) {
+                    map.put(MainHook.TARGET_PKG, 1);
+                    MainHook.logTrace("HyperBottomBar whitelist patched (" + tag + ")");
+                }
+                sBottomWhitelistPatched = true;
+            }
+            try {
+                Field cachedFlag = cls.getDeclaredField("sIsImeSupport");
+                cachedFlag.setAccessible(true);
+                int cur = cachedFlag.getInt(null);
+                if (cur == 0) {
+                    cachedFlag.setInt(null, -1);
+                }
+            } catch (Throwable ignored) {
+            }
+        } catch (Throwable t) {
+            MainHook.logTrace("HyperBottomBar whitelist err(" + tag + "): " + t.getMessage());
+        }
+    }
+
+    private static void hookReflectModuleForBottomManager(final Class<?> injector) {
+        try {
+            Method reflectMethod = injector.getDeclaredMethod(
+                    "reflectModule", String.class, String.class, Class[].class, Object[].class);
+            final Field loaderField = injector.getDeclaredField("sClassLoader");
+            loaderField.setAccessible(true);
+            XposedBridge.hookMethod(reflectMethod, new XC_MethodHook() {
+                private volatile boolean sManagerPatched = false;
+
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    if (sManagerPatched) return;
+                    if (param.args == null || param.args.length == 0) return;
+                    if (!"com.miui.inputmethod.InputMethodBottomManager".equals(param.args[0])) return;
+                    try {
+                        ClassLoader pluginCl = (ClassLoader) loaderField.get(null);
+                        if (pluginCl == null) return;
+                        Class<?> mgr = Class.forName(
+                                "com.miui.inputmethod.InputMethodBottomManager", true, pluginCl);
+                        patchImeWhitelist(mgr, "InputMethodBottomManager");
+                        hookBottomManagerExtras(mgr, pluginCl);
+                        sManagerPatched = true;
+                    } catch (Throwable t) {
+                        MainHook.logTrace("HyperBottomBar manager patch err: " + t.getMessage());
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            MainHook.logTrace("HyperBottomBar hook reflectModule err: " + t.getMessage());
+        }
+    }
+
+    /**
+     * 补齐 HyperOS 原生底栏 3 项完整体验（参考 XGboard / HyperClipFix）：
+     * 1. getSupportIme() 返回全部已启用输入法 + 短路 deleteNotSupportIme()，切输入法弹窗不隐藏豆包/Gboard；
+     * 2. isXiaoAiEnable() 返回 false，避免非内置输入法触发小爱占位异常；
+     * 3. 随 PhoneWindow.setNavigationBarColor 联动同步底栏背景与按钮反色。
+     */
+    private static void hookBottomManagerExtras(final Class<?> mgr, ClassLoader pluginCl) {
+        try {
+            Method getSupportIme = mgr.getDeclaredMethod("getSupportIme");
+            getSupportIme.setAccessible(true);
+            XposedBridge.hookMethod(getSupportIme, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    try {
+                        Field helperField = mgr.getDeclaredField("sBottomViewHelper");
+                        helperField.setAccessible(true);
+                        Object helper = helperField.get(null);
+                        if (helper != null) {
+                            Field immField = helper.getClass().getDeclaredField("mImm");
+                            immField.setAccessible(true);
+                            Object imm = immField.get(helper);
+                            if (imm instanceof InputMethodManager) {
+                                param.setResult(((InputMethodManager) imm).getEnabledInputMethodList());
+                            }
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+            MainHook.logTrace("HyperBottomBar: getSupportIme unlocked");
+        } catch (Throwable t) {
+            MainHook.logTrace("HyperBottomBar getSupportIme skip: " + t.getMessage());
+        }
+
+        try {
+            Class<?> listenerCls = Class.forName(
+                    "com.miui.inputmethod.InputMethodBottomManager$MiuiSwitchInputMethodListener",
+                    false, pluginCl);
+            for (Method m : listenerCls.getDeclaredMethods()) {
+                if ("deleteNotSupportIme".equals(m.getName())) {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            param.setResult(null);
+                        }
+                    });
+                    MainHook.logTrace("HyperBottomBar: deleteNotSupportIme bypassed");
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+
+        try {
+            Method isXiaoAi = mgr.getDeclaredMethod("isXiaoAiEnable");
+            isXiaoAi.setAccessible(true);
+            XposedBridge.hookMethod(isXiaoAi, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    param.setResult(Boolean.FALSE);
+                }
+            });
+            MainHook.logTrace("HyperBottomBar: isXiaoAiEnable disabled");
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void hookNavBarColorSync(final Class<?> injector, ClassLoader loader) {
+        try {
+            Class<?> phoneWindow = Class.forName("com.android.internal.policy.PhoneWindow", false, loader);
+            Method setNavColor = phoneWindow.getDeclaredMethod("setNavigationBarColor", int.class);
+            setNavColor.setAccessible(true);
+            XposedBridge.hookMethod(setNavColor, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    if (param.args == null || param.args.length == 0 || !(param.args[0] instanceof Integer)) {
+                        return;
+                    }
+                    int color = (Integer) param.args[0];
+                    if (color != 0 && color != sLastNavBarColor) {
+                        sLastNavBarColor = color;
+                        applyBottomColorFromNavBar(injector);
+                    }
+                }
+            });
+            MainHook.logTrace("HyperBottomBar: navBarColor sync ready");
+        } catch (Throwable t) {
+            MainHook.logTrace("HyperBottomBar navBarColor sync skip: " + t.getMessage());
+        }
+    }
+
+    private static void applyBottomColorFromNavBar(Class<?> injector) {
+        int color = sLastNavBarColor;
+        if (color == 0) {
+            color = MainHook.getImeNavigationBarColor();
+        }
+        if (color == 0 || injector == null) return;
+        try {
+            int inv = (-1) - color;
+            int iconUnpressed = 0xFF000000 | (inv & 0x00FFFFFF);
+            int iconPressed = 0x66000000 | (inv & 0x00FFFFFF);
+            Method m = injector.getDeclaredMethod(
+                    "customizeBottomViewColor", boolean.class, int.class, int.class, int.class);
+            m.setAccessible(true);
+            m.invoke(null, Boolean.TRUE, color, iconUnpressed, iconPressed);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void hookEdgeToEdgeWindow() {
+        if (Build.VERSION.SDK_INT < 30) return;
+        try {
+            for (String name : new String[]{"onCreate", "onWindowShown"}) {
+                Method m = InputMethodService.class.getDeclaredMethod(name);
+                m.setAccessible(true);
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            if (param.thisObject instanceof InputMethodService) {
+                                Dialog dlg = ((InputMethodService) param.thisObject).getWindow();
+                                Window win = dlg != null ? dlg.getWindow() : null;
+                                if (win != null) {
+                                    win.setDecorFitsSystemWindows(false);
+                                }
+                            }
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                });
+            }
+        } catch (Throwable ignored) {
         }
     }
 

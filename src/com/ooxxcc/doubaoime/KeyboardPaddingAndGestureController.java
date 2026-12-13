@@ -1,5 +1,8 @@
 package com.ooxxcc.doubaoime;
 
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
@@ -28,6 +31,8 @@ public final class KeyboardPaddingAndGestureController {
     private static final int TAG_BASE_PADDING = 0x7f0b5a01;
     private static final int TAG_LAST_PADDING = 0x7f0b5a02;
     private static final int TAG_WATCHED_ATTACH = 0x7f0b5a03;
+    private static final int TAG_ORIG_BG = 0x7f0b5a04;
+    private static final int TAG_BG_APPLIED = 0x7f0b5a05;
 
     private static volatile int sBottomPaddingDp = 0;
     private static volatile boolean sSwipeDismissEnabled = true;
@@ -148,9 +153,41 @@ public final class KeyboardPaddingAndGestureController {
             sLastAppliedBottomPx = extraPx;
             if (current != want) {
                 v.setPadding(v.getPaddingLeft(), v.getPaddingTop(), v.getPaddingRight(), want);
+                MainHook.logTrace("KeyboardPadding applied: view=" + v.getClass().getSimpleName()
+                        + " dp=" + dp + " base=" + base + " extraPx=" + extraPx + " want=" + want);
             }
+            syncPaddingBackground(v, extraPx);
         } catch (Throwable t) {
             MainHook.logTrace("KeyboardPadding apply err: " + t.getMessage());
+        }
+    }
+
+    private static void syncPaddingBackground(View v, int extraPx) {
+        if (v == null) return;
+        if (extraPx <= 0) {
+            if (Boolean.TRUE.equals(v.getTag(TAG_BG_APPLIED))) {
+                Object origBg = v.getTag(TAG_ORIG_BG);
+                v.setBackground(origBg instanceof Drawable ? (Drawable) origBg : null);
+                v.setTag(TAG_BG_APPLIED, Boolean.FALSE);
+            }
+            return;
+        }
+        int navColor = MainHook.getImeNavigationBarColor();
+        if (Color.alpha(navColor) == 0) return;
+        if (!Boolean.TRUE.equals(v.getTag(TAG_BG_APPLIED))) {
+            Drawable cur = v.getBackground();
+            if (cur != null) {
+                // 宿主已有自带背景，不覆盖
+                return;
+            }
+            v.setTag(TAG_ORIG_BG, null);
+            v.setTag(TAG_BG_APPLIED, Boolean.TRUE);
+            v.setBackground(new ColorDrawable(navColor));
+        } else if (v.getBackground() instanceof ColorDrawable) {
+            ColorDrawable cd = (ColorDrawable) v.getBackground();
+            if (cd.getColor() != navColor) {
+                cd.setColor(navColor);
+            }
         }
     }
 
