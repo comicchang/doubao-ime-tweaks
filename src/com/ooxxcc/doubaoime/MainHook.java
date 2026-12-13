@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 import android.app.Application;
 import android.content.BroadcastReceiver;
@@ -66,22 +66,30 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
  */
 public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
-    public static final String MODULE_PKG = "com.local.doubaoime";
+    public static final String MODULE_PKG = "com.ooxxcc.doubaoime";
     public static final String TARGET_PKG = "com.bytedance.android.doubaoime";
     public static final String TAG = "DoubaoImeTweaks";
 
-    public static final String ACTION_QUERY_STATE = "com.local.doubaoime.QUERY_STATE";
-    public static final String ACTION_SET_CONFIG = "com.local.doubaoime.SET_CONFIG";
-    public static final String ACTION_STATE_RESULT = "com.local.doubaoime.STATE_RESULT";
+    public static final String ACTION_QUERY_STATE = "com.ooxxcc.doubaoime.QUERY_STATE";
+    public static final String ACTION_SET_CONFIG = "com.ooxxcc.doubaoime.SET_CONFIG";
+    public static final String ACTION_STATE_RESULT = "com.ooxxcc.doubaoime.STATE_RESULT";
 
-    public static final String KEY_EN_DIRECT = "english_direct_commit";
-    public static final String KEY_CN_TO_EN_RAW = "cn_to_en_commit_raw";
-    public static final String KEY_NUM1234_TO_SWITCH_IME = "num1234_to_switch_ime";
-    public static final String KEY_SWITCH_IME_PICKER = "switch_ime_use_picker";
-    public static final String KEY_SHRINK_TOPBAR_CN = "shrink_topbar_in_chinese";
-    public static final String KEY_TOPBAR_SCALE_PERCENT = "topbar_scale_percent";
+    public static final String KEY_EN_DIRECT = HiddenConfigSpec.KEY_EN_DIRECT;
+    public static final String KEY_CN_TO_EN_RAW = HiddenConfigSpec.KEY_CN_TO_EN_RAW;
+    public static final String KEY_NUM1234_TO_SWITCH_IME = HiddenConfigSpec.KEY_NUM1234_TO_SWITCH_IME;
+    public static final String KEY_SWITCH_IME_PICKER = HiddenConfigSpec.KEY_SWITCH_IME_PICKER;
+    public static final String KEY_SHRINK_TOPBAR_CN = HiddenConfigSpec.KEY_SHRINK_TOPBAR_CN;
+    public static final String KEY_TOPBAR_SCALE_PERCENT = HiddenConfigSpec.KEY_TOPBAR_SCALE_PERCENT;
+    public static final String KEY_COMPACT_BOTTOM_BAR = HiddenConfigSpec.KEY_COMPACT_BOTTOM_BAR;
+    public static final String KEY_BOTTOM_BAR_HEIGHT_DP = HiddenConfigSpec.KEY_BOTTOM_BAR_HEIGHT_DP;
+    public static final String KEY_BOTTOM_BAR_GLASS = HiddenConfigSpec.KEY_BOTTOM_BAR_GLASS;
+    public static final String KEY_BOTTOM_BAR_OPACITY = HiddenConfigSpec.KEY_BOTTOM_BAR_OPACITY;
+    public static final String KEY_BOTTOM_BAR_BLUR = HiddenConfigSpec.KEY_BOTTOM_BAR_BLUR;
+    public static final String KEY_KEYBOARD_BOTTOM_PADDING_DP = HiddenConfigSpec.KEY_KEYBOARD_BOTTOM_PADDING_DP;
+    public static final String KEY_SWIPE_DISMISS_TOPBAR = HiddenConfigSpec.KEY_SWIPE_DISMISS_TOPBAR;
     public static final String KEY_HIDDEN_OVERRIDES_JSON = "hidden_overrides_json";
     private static final String PREF_NAME = "doubao_ime_tweaks_prefs";
+    private static final String MODULE_CACHE_VER = "1.3";
 
     private static final int MODE_ENGLISH26 = 2;
     private static final int BOARD_NUMBER_SYMBOL_EN = 8;
@@ -97,6 +105,13 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile boolean sSwitchImeUsePicker = false;
     private static volatile boolean sShrinkTopBarInChinese = true;
     private static volatile int sTopBarScalePercent = 80;
+    private static volatile boolean sCompactBottomBar = false;
+    private static volatile int sBottomBarHeightDp = 36;
+    private static volatile boolean sBottomBarGlass = false;
+    private static volatile int sBottomBarOpacity = 40;
+    private static volatile int sBottomBarBlur = 20;
+    private static volatile int sKeyboardBottomPaddingDp = 0;
+    private static volatile boolean sSwipeDismissTopBar = true;
     private static volatile long sLastPulledConfigRev = 0L;
 
     private static volatile String[] sLastOriginalTriggers = new String[0];
@@ -118,6 +133,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile WeakReference<InputMethodService> sImeServiceRef = new WeakReference<>(null);
     private static volatile Context sAppContext;
     private static volatile boolean sReceiverRegistered = false;
+    private static volatile boolean sProviderUnreachableLogged = false;
 
     private static volatile Handler sMainHandler;
     private static final ArrayDeque<String> TRACE = new ArrayDeque<>(32);
@@ -188,6 +204,8 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         hookImeService(lpparam.classLoader);
         hookKeyboardJni(lpparam.classLoader);
         TopBarController.installHooks(lpparam.classLoader);
+        HyperBottomBarController.installHooks(lpparam.classLoader);
+        KeyboardPaddingAndGestureController.installHooks();
         HiddenConfigHook.installHooks(lpparam.classLoader);
     }
 
@@ -273,8 +291,25 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                                 applyEnglishDirectTriggers("onStartInputView");
                             }
                             TopBarController.scheduleRefresh("onStartInputView");
+                            KeyboardPaddingAndGestureController.refreshPaddingNow();
+                            HyperBottomBarController.refreshNow();
                         }
                     });
+
+            try {
+                XposedHelpers.findAndHookMethod(
+                        imeServiceCls,
+                        "onWindowShown",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                KeyboardPaddingAndGestureController.refreshPaddingNow();
+                                HyperBottomBarController.refreshNow();
+                            }
+                        });
+            } catch (Throwable t) {
+                logTrace("hook onWindowShown err: " + t.getMessage());
+            }
         } catch (Throwable t) {
             logTrace("hookImeService err: " + t);
         }
@@ -287,75 +322,91 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sKeyboardJniClass = jniCls;
 
             // 需求 1：拦截 setEnglishDirectTriggers(String[])
-            XposedHelpers.findAndHookMethod(
-                    jniCls,
-                    "setEnglishDirectTriggers",
-                    String[].class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (sSelfCallingTriggers) return;
-                            String[] orig = (String[]) param.args[0];
-                            sLastOriginalTriggers = (orig != null) ? orig.clone() : new String[0];
-                            if (sEnableEnDirect) {
-                                String[] merged = mergeTriggers(sLastOriginalTriggers);
-                                param.args[0] = merged;
-                                sTriggersInjected = true;
-                                sEnDirectApplyCount++;
-                                logTrace("setEnglishDirectTriggers injected count=" + merged.length);
-                            } else {
-                                sTriggersInjected = false;
-                                logTrace("setEnglishDirectTriggers passthrough count=" + sLastOriginalTriggers.length);
-                            }
-                        }
-                    });
-
-            // 需求 2：拦截 finishModeConfig(int newMode, int lastChineseMode)
-            XposedHelpers.findAndHookMethod(
-                    jniCls,
-                    "finishModeConfig",
-                    int.class,
-                    int.class,
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            int newMode = (Integer) param.args[0];
-                            int lastChineseMode = (Integer) param.args[1];
-                            TopBarController.scheduleRefresh("finishModeConfig:" + newMode, true);
-                            if (!sEnableCnToEnRaw) return;
-                            if (newMode != MODE_ENGLISH26) return;
-                            handleSwitchedToEnglish(lastChineseMode);
-                        }
-                    });
-
-            // 需求 3：拦截切入 kNumberFrom26 (10) -> 弹回原 26 键数字符号盘并切换系统输入法
-            XposedHelpers.findAndHookMethod(
-                    jniCls,
-                    "onKeyboardBoardTypeChanged",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            handleBoardTypeChanged();
-                            TopBarController.scheduleRefresh("boardTypeChanged", true);
-                        }
-                    });
-
-            // 在 C++ 启动时传入 AssetManager 前也确保叠加皮肤覆盖
-            for (Method m : jniCls.getDeclaredMethods()) {
-                String mn = m.getName();
-                if ("prepareKeyboardAsync".equals(mn) || "beginKeyboardStartup".equals(mn)) {
-                    XposedBridge.hookMethod(m, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!needsSkinOverlay() || param.args == null) return;
-                            for (Object a : param.args) {
-                                if (a instanceof AssetManager) {
-                                    ensureAssetOverlay((AssetManager) a, "KeyboardJni." + mn);
+            try {
+                XposedHelpers.findAndHookMethod(
+                        jniCls,
+                        "setEnglishDirectTriggers",
+                        String[].class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (sSelfCallingTriggers) return;
+                                String[] orig = (String[]) param.args[0];
+                                sLastOriginalTriggers = (orig != null) ? orig.clone() : new String[0];
+                                if (sEnableEnDirect) {
+                                    String[] merged = mergeTriggers(sLastOriginalTriggers);
+                                    param.args[0] = merged;
+                                    sTriggersInjected = true;
+                                    sEnDirectApplyCount++;
+                                    logTrace("setEnglishDirectTriggers injected count=" + merged.length);
+                                } else {
+                                    sTriggersInjected = false;
+                                    logTrace("setEnglishDirectTriggers passthrough count=" + sLastOriginalTriggers.length);
                                 }
                             }
-                        }
-                    });
+                        });
+            } catch (Throwable t) {
+                logTrace("hook setEnglishDirectTriggers err: " + t);
+            }
+
+            // 需求 2：拦截 finishModeConfig(int newMode, int lastChineseMode)
+            try {
+                XposedHelpers.findAndHookMethod(
+                        jniCls,
+                        "finishModeConfig",
+                        int.class,
+                        int.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                int newMode = (Integer) param.args[0];
+                                int lastChineseMode = (Integer) param.args[1];
+                                TopBarController.scheduleRefresh("finishModeConfig:" + newMode, true);
+                                if (!sEnableCnToEnRaw) return;
+                                if (newMode != MODE_ENGLISH26) return;
+                                handleSwitchedToEnglish(lastChineseMode);
+                            }
+                        });
+            } catch (Throwable t) {
+                logTrace("hook finishModeConfig err: " + t);
+            }
+
+            // 需求 3：拦截切入 kNumberFrom26 (10) -> 弹回原 26 键数字符号盘并切换系统输入法
+            try {
+                XposedHelpers.findAndHookMethod(
+                        jniCls,
+                        "onKeyboardBoardTypeChanged",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                handleBoardTypeChanged();
+                                TopBarController.scheduleRefresh("boardTypeChanged", true);
+                            }
+                        });
+            } catch (Throwable t) {
+                logTrace("hook onKeyboardBoardTypeChanged err: " + t);
+            }
+
+            // 在 C++ 启动时传入 AssetManager 前也确保叠加皮肤覆盖
+            try {
+                for (Method m : jniCls.getDeclaredMethods()) {
+                    String mn = m.getName();
+                    if ("prepareKeyboardAsync".equals(mn) || "beginKeyboardStartup".equals(mn)) {
+                        XposedBridge.hookMethod(m, new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                if (!needsSkinOverlay() || param.args == null) return;
+                                for (Object a : param.args) {
+                                    if (a instanceof AssetManager) {
+                                        ensureAssetOverlay((AssetManager) a, "KeyboardJni." + mn);
+                                    }
+                                }
+                            }
+                        });
+                    }
                 }
+            } catch (Throwable t) {
+                logTrace("hook startup AssetManager err: " + t);
             }
 
             logTrace("KeyboardJni hooks installed");
@@ -403,6 +454,11 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             Method addAssetPath = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
             addAssetPath.setAccessible(true);
             Object cookie = addAssetPath.invoke(am, overlayApk.getAbsolutePath());
+            int cookieInt = (cookie instanceof Integer) ? (Integer) cookie : 0;
+            if (cookieInt <= 0) {
+                logTrace("overlay(" + source + ") addAssetPath failed cookie=" + cookie);
+                return;
+            }
             sOverlaidAssets.put(am, Boolean.TRUE);
 
             boolean num1234Ok = !want1234 || verifyAssetContains(am, NUM1234_SKIN_TARGETS[0], SkinXmlPatcher.SWITCH_IME_GLYPH);
@@ -479,10 +535,19 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static boolean verifyStyleOverlayEffective(AssetManager am, float wantBarScale) {
         String content = readAssetUtf8(am, STYLE_SKIN_TARGETS[0]);
         if (content == null) return false;
-        if (wantBarScale < 0.995f && content.contains("padding1x=\"0,57,0,1.25\"")) {
-            return false;
+        if (wantBarScale >= 0.995f) return true;
+        // 正向核验：读取 cls_input_kbd_adaptive 的 padding1x 顶边距，确认已被缩小且不再等于原厂 57
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("cls_input_kbd_adaptive[^>]*padding1x=\"0,([0-9.]+),")
+                .matcher(content);
+        if (m.find()) {
+            try {
+                float top = Float.parseFloat(m.group(1));
+                return top > 0f && top < 56.5f;
+            } catch (NumberFormatException ignored) {
+            }
         }
-        return true;
+        return false;
     }
 
     private static boolean verifyAssetContains(AssetManager am, String assetPath, String needle) {
@@ -691,13 +756,22 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                 try {
                     InputConnection ic = resolveInputConnection(jniCls);
                     if (ic == null) {
-                        logTrace("cn2en err: InputConnection null for raw=" + commitStr);
+                        logTrace("cn2en err: InputConnection null len=" + commitStr.length());
                         return;
                     }
+                    boolean committed = false;
                     ic.beginBatchEdit();
-                    ic.setComposingText(commitStr, 1);
-                    ic.finishComposingText();
-                    ic.endBatchEdit();
+                    try {
+                        boolean setOk = ic.setComposingText(commitStr, 1);
+                        boolean finOk = setOk && ic.finishComposingText();
+                        committed = finOk;
+                    } finally {
+                        ic.endBatchEdit();
+                    }
+                    if (!committed) {
+                        logTrace("cn2en skip clear: InputConnection commit failed len=" + commitStr.length());
+                        return;
+                    }
 
                     XposedHelpers.callStaticMethod(jniCls, "clearCompStr");
 
@@ -712,7 +786,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                             noop);
 
                     sCnToEnCommitCount++;
-                    logTrace("cn2en raw committed='" + commitStr + "' fromMode=" + lastChineseMode);
+                    logTrace("cn2en raw committed len=" + commitStr.length() + " fromMode=" + lastChineseMode);
                 } catch (Throwable t) {
                     logTrace("cn2en commitAndClear err: " + t);
                 }
@@ -744,21 +818,83 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         return svc;
     }
 
+    static void hideSoftInputNow(String reason) {
+        try {
+            InputMethodService svc = resolveImeService(sKeyboardJniClass);
+            if (svc != null) {
+                svc.requestHideSelf(0);
+                logTrace("hideSoftInputNow(" + reason + ")");
+            }
+        } catch (Throwable t) {
+            logTrace("hideSoftInputNow err: " + t.getMessage());
+        }
+    }
+
+    private static File symbolCacheFile(Context ctx, String name) {
+        if (ctx == null) return null;
+        try {
+            Context base = ctx;
+            if (Build.VERSION.SDK_INT >= 24) {
+                Context de = ctx.createDeviceProtectedStorageContext();
+                if (de != null) base = de;
+            }
+            return new File(base.getFilesDir(), name);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static String hostApkStamp(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            String src = ctx.getApplicationInfo().sourceDir;
+            if (src == null) return "";
+            File apk = new File(src);
+            return ApkSymbolCache.buildStamp(apk.length(), apk.lastModified(), MODULE_CACHE_VER);
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     private static InputConnection resolveInputConnection(Class<?> jniCls) {
         InputMethodService svc = resolveImeService(jniCls);
         if (svc == null) return null;
 
-        // 优先走豆包原生 InputConnectionWrapper（保持 SelectionTracker 同步）
+        // 优先走豆包原生 InputConnectionWrapper（保持 SelectionTracker 同步），带 APK 版本戳与负缓存
         try {
             if (!sIcWrapperGetterSearched) {
                 sIcWrapperGetterSearched = true;
-                for (Method m : svc.getClass().getDeclaredMethods()) {
-                    if (m.getParameterCount() == 0
-                            && "com.bytedance.android.input.editor.InputConnectionWrapper"
-                                    .equals(m.getReturnType().getName())) {
-                        m.setAccessible(true);
-                        sIcWrapperGetter = m;
-                        break;
+                Context ctx = sAppContext != null ? sAppContext : svc.getApplicationContext();
+                File cacheFile = symbolCacheFile(ctx, "xdoubao_ic_wrapper_cache");
+                String stamp = hostApkStamp(ctx);
+                ApkSymbolCache.Entry cached = ApkSymbolCache.read(cacheFile, stamp);
+                if (cached != null) {
+                    if (cached.found && svc.getClass().getName().equals(cached.className)) {
+                        try {
+                            Method m = svc.getClass().getDeclaredMethod(cached.memberName);
+                            m.setAccessible(true);
+                            sIcWrapperGetter = m;
+                        } catch (Throwable ignored) {
+                        }
+                    }
+                    // 负缓存命中（cached.found == false）直接跳过扫描
+                } else {
+                    for (Method m : svc.getClass().getDeclaredMethods()) {
+                        if (m.getParameterCount() == 0
+                                && "com.bytedance.android.input.editor.InputConnectionWrapper"
+                                        .equals(m.getReturnType().getName())) {
+                            m.setAccessible(true);
+                            sIcWrapperGetter = m;
+                            break;
+                        }
+                    }
+                    if (!stamp.isEmpty() && cacheFile != null) {
+                        if (sIcWrapperGetter != null) {
+                            ApkSymbolCache.writeHit(cacheFile, stamp,
+                                    svc.getClass().getName(), sIcWrapperGetter.getName());
+                        } else {
+                            ApkSymbolCache.writeFail(cacheFile, stamp, "not_found");
+                        }
                     }
                 }
             }
@@ -791,58 +927,15 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                 public void onReceive(Context context, Intent intent) {
                     if (intent == null) return;
                     String action = intent.getAction();
+                    String nonce = intent.getStringExtra("query_nonce");
                     if (ACTION_SET_CONFIG.equals(action)) {
-                        boolean changedEn = false;
-                        boolean changedTopBar = false;
-                        if (intent.hasExtra(KEY_EN_DIRECT)) {
-                            boolean v = intent.getBooleanExtra(KEY_EN_DIRECT, true);
-                            if (v != sEnableEnDirect) {
-                                sEnableEnDirect = v;
-                                changedEn = true;
-                            }
-                        }
-                        if (intent.hasExtra(KEY_CN_TO_EN_RAW)) {
-                            sEnableCnToEnRaw = intent.getBooleanExtra(KEY_CN_TO_EN_RAW, true);
-                        }
-                        if (intent.hasExtra(KEY_NUM1234_TO_SWITCH_IME)) {
-                            sEnable1234ToSwitchIme = intent.getBooleanExtra(KEY_NUM1234_TO_SWITCH_IME, true);
-                        }
-                        if (intent.hasExtra(KEY_SWITCH_IME_PICKER)) {
-                            sSwitchImeUsePicker = intent.getBooleanExtra(KEY_SWITCH_IME_PICKER, false);
-                        }
-                        if (intent.hasExtra(KEY_SHRINK_TOPBAR_CN)) {
-                            boolean v = intent.getBooleanExtra(KEY_SHRINK_TOPBAR_CN, true);
-                            if (v != sShrinkTopBarInChinese) {
-                                sShrinkTopBarInChinese = v;
-                                changedTopBar = true;
-                            }
-                        }
-                        if (intent.hasExtra(KEY_TOPBAR_SCALE_PERCENT)) {
-                            int v = intent.getIntExtra(KEY_TOPBAR_SCALE_PERCENT, 80);
-                            if (v != sTopBarScalePercent) {
-                                sTopBarScalePercent = Math.max(60, Math.min(100, v));
-                                changedTopBar = true;
-                            }
-                        }
-                        if (intent.hasExtra(KEY_HIDDEN_OVERRIDES_JSON)) {
-                            String json = intent.getStringExtra(KEY_HIDDEN_OVERRIDES_JSON);
-                            HiddenConfigHook.applyLiveUpdate(json);
-                        }
-                        savePrefs(context);
-                        if (changedEn) {
-                            applyEnglishDirectTriggers("configChanged");
-                        }
-                        if (changedTopBar) {
-                            TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
-                        }
-                        logTrace("config updated enDirect=" + sEnableEnDirect
-                                + " cn2enRaw=" + sEnableCnToEnRaw
-                                + " 1234SwitchIme=" + sEnable1234ToSwitchIme
-                                + " topBarScale=" + (sShrinkTopBarInChinese ? sTopBarScalePercent : 100) + "%"
-                                + " hiddenOverrides=" + HiddenConfigHook.getActiveOverrideCount());
-                        broadcastState(context);
+                        // 安全设计：绝不信任未鉴权广播 extras 中的配置值，仅作变更通知并从权威 ConfigProvider 拉取
+                        sLastPulledConfigRev = -1L;
+                        pullConfigFromProvider(context, "setConfigNotify");
+                        pullConfigFromXSharedPrefs(context, "setConfigNotify");
+                        broadcastState(context, nonce);
                     } else if (ACTION_QUERY_STATE.equals(action)) {
-                        broadcastState(context);
+                        broadcastState(context, nonce);
                     }
                 }
             };
@@ -878,6 +971,13 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sSwitchImeUsePicker = b.getBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
             sShrinkTopBarInChinese = b.getBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
             sTopBarScalePercent = Math.max(60, Math.min(100, b.getInt(KEY_TOPBAR_SCALE_PERCENT, sTopBarScalePercent)));
+            sCompactBottomBar = b.getBoolean(KEY_COMPACT_BOTTOM_BAR, sCompactBottomBar);
+            sBottomBarHeightDp = Math.max(28, Math.min(52, b.getInt(KEY_BOTTOM_BAR_HEIGHT_DP, sBottomBarHeightDp)));
+            sBottomBarGlass = b.getBoolean(KEY_BOTTOM_BAR_GLASS, sBottomBarGlass);
+            sBottomBarOpacity = Math.max(0, Math.min(95, b.getInt(KEY_BOTTOM_BAR_OPACITY, sBottomBarOpacity)));
+            sBottomBarBlur = Math.max(4, Math.min(60, b.getInt(KEY_BOTTOM_BAR_BLUR, sBottomBarBlur)));
+            sKeyboardBottomPaddingDp = Math.max(0, Math.min(48, b.getInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, sKeyboardBottomPaddingDp)));
+            sSwipeDismissTopBar = b.getBoolean(KEY_SWIPE_DISMISS_TOPBAR, sSwipeDismissTopBar);
             String json = b.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}");
             HiddenConfigHook.applyLiveUpdate(json);
             savePrefs(ctx);
@@ -887,9 +987,13 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             if (oldShrink != sShrinkTopBarInChinese || oldScale != sTopBarScalePercent) {
                 TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
             }
+            applyLiveUiControllers();
             logTrace("providerSync(" + source + ") rev=" + rev + " hidden=" + HiddenConfigHook.getActiveOverrideCount());
         } catch (Throwable t) {
-            logTrace("providerSync(" + source + ") err: " + t.getMessage());
+            if (!sProviderUnreachableLogged) {
+                sProviderUnreachableLogged = true;
+                logTrace("providerSync(" + source + ") fallback to xsp: " + t.getMessage());
+            }
         }
     }
 
@@ -912,6 +1016,13 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sSwitchImeUsePicker = xsp.getBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
             sShrinkTopBarInChinese = xsp.getBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
             sTopBarScalePercent = Math.max(60, Math.min(100, xsp.getInt(KEY_TOPBAR_SCALE_PERCENT, sTopBarScalePercent)));
+            sCompactBottomBar = xsp.getBoolean(KEY_COMPACT_BOTTOM_BAR, sCompactBottomBar);
+            sBottomBarHeightDp = Math.max(28, Math.min(52, xsp.getInt(KEY_BOTTOM_BAR_HEIGHT_DP, sBottomBarHeightDp)));
+            sBottomBarGlass = xsp.getBoolean(KEY_BOTTOM_BAR_GLASS, sBottomBarGlass);
+            sBottomBarOpacity = Math.max(0, Math.min(95, xsp.getInt(KEY_BOTTOM_BAR_OPACITY, sBottomBarOpacity)));
+            sBottomBarBlur = Math.max(4, Math.min(60, xsp.getInt(KEY_BOTTOM_BAR_BLUR, sBottomBarBlur)));
+            sKeyboardBottomPaddingDp = Math.max(0, Math.min(48, xsp.getInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, sKeyboardBottomPaddingDp)));
+            sSwipeDismissTopBar = xsp.getBoolean(KEY_SWIPE_DISMISS_TOPBAR, sSwipeDismissTopBar);
             String json = xsp.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}");
             HiddenConfigHook.applyLiveUpdate(json);
             savePrefs(ctx);
@@ -921,10 +1032,18 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             if (oldShrink != sShrinkTopBarInChinese || oldScale != sTopBarScalePercent) {
                 TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
             }
+            applyLiveUiControllers();
             logTrace("xspSync(" + source + ") rev=" + rev + " hidden=" + HiddenConfigHook.getActiveOverrideCount());
         } catch (Throwable t) {
             logTrace("xspSync(" + source + ") err: " + t.getMessage());
         }
+    }
+
+    private static void applyLiveUiControllers() {
+        HyperBottomBarController.updateConfig(
+                sCompactBottomBar, sBottomBarHeightDp, sBottomBarGlass, sBottomBarOpacity, sBottomBarBlur);
+        KeyboardPaddingAndGestureController.updateConfig(
+                sKeyboardBottomPaddingDp, sSwipeDismissTopBar);
     }
 
     private static void loadPrefs(Context ctx) {
@@ -936,7 +1055,15 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sSwitchImeUsePicker = sp.getBoolean(KEY_SWITCH_IME_PICKER, false);
             sShrinkTopBarInChinese = sp.getBoolean(KEY_SHRINK_TOPBAR_CN, true);
             sTopBarScalePercent = sp.getInt(KEY_TOPBAR_SCALE_PERCENT, 80);
+            sCompactBottomBar = sp.getBoolean(KEY_COMPACT_BOTTOM_BAR, false);
+            sBottomBarHeightDp = sp.getInt(KEY_BOTTOM_BAR_HEIGHT_DP, 36);
+            sBottomBarGlass = sp.getBoolean(KEY_BOTTOM_BAR_GLASS, false);
+            sBottomBarOpacity = sp.getInt(KEY_BOTTOM_BAR_OPACITY, 40);
+            sBottomBarBlur = sp.getInt(KEY_BOTTOM_BAR_BLUR, 20);
+            sKeyboardBottomPaddingDp = sp.getInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, 0);
+            sSwipeDismissTopBar = sp.getBoolean(KEY_SWIPE_DISMISS_TOPBAR, true);
             TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
+            applyLiveUiControllers();
             HiddenConfigHook.loadFromJson(sp.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}"));
         } catch (Throwable ignored) {
         }
@@ -952,16 +1079,26 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     .putBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker)
                     .putBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese)
                     .putInt(KEY_TOPBAR_SCALE_PERCENT, sTopBarScalePercent)
+                    .putBoolean(KEY_COMPACT_BOTTOM_BAR, sCompactBottomBar)
+                    .putInt(KEY_BOTTOM_BAR_HEIGHT_DP, sBottomBarHeightDp)
+                    .putBoolean(KEY_BOTTOM_BAR_GLASS, sBottomBarGlass)
+                    .putInt(KEY_BOTTOM_BAR_OPACITY, sBottomBarOpacity)
+                    .putInt(KEY_BOTTOM_BAR_BLUR, sBottomBarBlur)
+                    .putInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, sKeyboardBottomPaddingDp)
+                    .putBoolean(KEY_SWIPE_DISMISS_TOPBAR, sSwipeDismissTopBar)
                     .putString(KEY_HIDDEN_OVERRIDES_JSON, HiddenConfigHook.exportToJson())
                     .commit();
         } catch (Throwable ignored) {
         }
     }
 
-    private static void broadcastState(Context ctx) {
+    private static void broadcastState(Context ctx, String nonce) {
         try {
             Intent out = new Intent(ACTION_STATE_RESULT);
             out.setPackage(MODULE_PKG);
+            if (nonce != null && !nonce.isEmpty()) {
+                out.putExtra("query_nonce", nonce);
+            }
             out.putExtra("active", true);
             out.putExtra(KEY_EN_DIRECT, sEnableEnDirect);
             out.putExtra(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw);
@@ -976,6 +1113,8 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             out.putExtra("switch_ime_count", sSwitchImeTriggerCount);
             out.putExtra("overlay_verified", sAssetOverlayVerified);
             out.putExtra("topbar_status", TopBarController.statusSummary());
+            out.putExtra("bottombar_status", HyperBottomBarController.statusSummary());
+            out.putExtra("gesture_status", KeyboardPaddingAndGestureController.statusSummary());
             out.putExtra("hidden_status", HiddenConfigHook.statusSummary());
             out.putExtra("trace", dumpTrace());
             ctx.sendBroadcast(out);

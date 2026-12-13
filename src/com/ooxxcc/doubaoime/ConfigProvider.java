@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 import android.content.ContentProvider;
 import android.content.ContentValues;
@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
+import android.os.Binder;
 import android.os.Bundle;
 
 /**
@@ -14,7 +15,7 @@ import android.os.Bundle;
  */
 public class ConfigProvider extends ContentProvider {
 
-    public static final String AUTHORITY = "com.local.doubaoime.config";
+    public static final String AUTHORITY = "com.ooxxcc.doubaoime.config";
     public static final Uri CONTENT_URI = Uri.parse("content://" + AUTHORITY);
     public static final String METHOD_GET_CONFIG = "get_config";
     public static final String KEY_CONFIG_REV = "config_rev";
@@ -29,6 +30,7 @@ public class ConfigProvider extends ContentProvider {
         if (!METHOD_GET_CONFIG.equals(method)) return null;
         Context ctx = getContext();
         if (ctx == null) return null;
+        if (!isAuthorizedCaller(ctx)) return null;
         SharedPreferences sp = ConfigActivity.openConfigPrefs(ctx);
         Bundle out = new Bundle();
         out.putLong(KEY_CONFIG_REV, sp.getLong(KEY_CONFIG_REV, 0L));
@@ -38,8 +40,32 @@ public class ConfigProvider extends ContentProvider {
         out.putBoolean(MainHook.KEY_SWITCH_IME_PICKER, sp.getBoolean(MainHook.KEY_SWITCH_IME_PICKER, false));
         out.putBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true));
         out.putInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, sp.getInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, 80));
+        out.putBoolean(MainHook.KEY_COMPACT_BOTTOM_BAR, sp.getBoolean(MainHook.KEY_COMPACT_BOTTOM_BAR, true));
+        out.putInt(MainHook.KEY_BOTTOM_BAR_HEIGHT_DP, sp.getInt(MainHook.KEY_BOTTOM_BAR_HEIGHT_DP, 36));
+        out.putBoolean(MainHook.KEY_BOTTOM_BAR_GLASS, sp.getBoolean(MainHook.KEY_BOTTOM_BAR_GLASS, false));
+        out.putInt(MainHook.KEY_BOTTOM_BAR_OPACITY, sp.getInt(MainHook.KEY_BOTTOM_BAR_OPACITY, 40));
+        out.putInt(MainHook.KEY_BOTTOM_BAR_BLUR, sp.getInt(MainHook.KEY_BOTTOM_BAR_BLUR, 20));
+        out.putInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, sp.getInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, 0));
+        out.putBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, sp.getBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, true));
         out.putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
         return out;
+    }
+
+    /** 仅允许目标输入法（豆包）与本模块自身读取配置，拒绝第三方应用窥探。 */
+    private static boolean isAuthorizedCaller(Context ctx) {
+        int uid = Binder.getCallingUid();
+        if (uid == android.os.Process.myUid()) return true;
+        try {
+            String[] pkgs = ctx.getPackageManager().getPackagesForUid(uid);
+            if (pkgs == null) return false;
+            for (String p : pkgs) {
+                if (MainHook.TARGET_PKG.equals(p) || MainHook.MODULE_PKG.equals(p)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        return false;
     }
 
     @Override

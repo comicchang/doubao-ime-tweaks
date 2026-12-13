@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 import android.content.Context;
 import android.content.res.Resources;
@@ -85,6 +85,10 @@ public final class TopBarController {
         return Math.abs(wantScale - sSkinBarScale) > 0.005f;
     }
 
+    public static int getLastTargetBarHeightPx() {
+        return sLastTargetBarH;
+    }
+
     public static String statusSummary() {
         String pending = isRestartPending() ? "（改动需重启豆包生效）" : "";
         if (!sSkinOverlayReady && sLastOrigBarH <= 0) {
@@ -104,17 +108,19 @@ public final class TopBarController {
         try {
             sInputViewModelClass = XposedHelpers.findClass(
                     "com.bytedance.android.input.keyboard.areacontrol.InputViewModel", cl);
+        } catch (Throwable t) {
+            MainHook.logTrace("TopBarController find InputViewModel err: " + t);
+        }
+        try {
             sKeyboardViewClass = XposedHelpers.findClass(
                     "com.bytedance.android.input.keyboard.KeyboardView", cl);
-            sFieldIsLand = sInputViewModelClass.getDeclaredField("L");
-            sFieldIsLand.setAccessible(true);
-            sFieldToolbarH = sInputViewModelClass.getDeclaredField("i");
-            sFieldToolbarH.setAccessible(true);
-            sFieldEditorLess = sInputViewModelClass.getDeclaredField("l");
-            sFieldEditorLess.setAccessible(true);
         } catch (Throwable t) {
-            MainHook.logTrace("TopBarController findClass err: " + t);
-            return;
+            MainHook.logTrace("TopBarController find KeyboardView err: " + t);
+        }
+        if (sInputViewModelClass != null) {
+            try { sFieldIsLand = sInputViewModelClass.getDeclaredField("L"); sFieldIsLand.setAccessible(true); } catch (Throwable ignored) {}
+            try { sFieldToolbarH = sInputViewModelClass.getDeclaredField("i"); sFieldToolbarH.setAccessible(true); } catch (Throwable ignored) {}
+            try { sFieldEditorLess = sInputViewModelClass.getDeclaredField("l"); sFieldEditorLess.setAccessible(true); } catch (Throwable ignored) {}
         }
 
         hookInputViewModel();
@@ -185,7 +191,11 @@ public final class TopBarController {
             };
 
             for (String mName : new String[]{"a", "b", "o", "l"}) {
-                XposedHelpers.findAndHookMethod(sInputViewModelClass, mName, barHeightHook);
+                try {
+                    XposedHelpers.findAndHookMethod(sInputViewModelClass, mName, barHeightHook);
+                } catch (Throwable t) {
+                    MainHook.logTrace("TopBarController hook " + mName + " err: " + t);
+                }
             }
 
             // 2. 键盘总高 / 主容器高度 getter：p(boolean) / i(boolean)
@@ -211,35 +221,43 @@ public final class TopBarController {
                 }
             };
 
-            XposedHelpers.findAndHookMethod(sInputViewModelClass, "i", boolean.class, areaHeightHook);
-            XposedHelpers.findAndHookMethod(sInputViewModelClass, "p", boolean.class, areaHeightHook);
+            for (String mName : new String[]{"i", "p"}) {
+                try {
+                    XposedHelpers.findAndHookMethod(sInputViewModelClass, mName, boolean.class, areaHeightHook);
+                } catch (Throwable t) {
+                    MainHook.logTrace("TopBarController hook " + mName + "(boolean) err: " + t);
+                }
+            }
 
             // 3. KeyboardView.updateScaleForHeight 参考默认高度：q()
-            //    与 i()/o()/l() 同步减去完全相同的恒定 delta，保证 mViewStretchScale == 1.0f、按键零拉伸
-            XposedHelpers.findAndHookMethod(
-                    sInputViewModelClass,
-                    "q",
-                    new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            sModelHookDepth.set(sModelHookDepth.get() + 1);
-                        }
-
-                        @Override
-                        protected void afterHookedMethod(MethodHookParam param) {
-                            int remaining = Math.max(0, sModelHookDepth.get() - 1);
-                            sModelHookDepth.set(remaining);
-                            if (remaining > 0 || !sSkinOverlayReady) return;
-                            Object res = param.getResult();
-                            if (!(res instanceof Integer)) return;
-                            int orig = (Integer) res;
-                            int editorLess = (Integer) XposedHelpers.callStaticMethod(sInputViewModelClass, "e");
-                            int delta = computeBarDelta(editorLess > 0);
-                            if (delta > 0 && orig > delta) {
-                                param.setResult(orig - delta);
+            try {
+                XposedHelpers.findAndHookMethod(
+                        sInputViewModelClass,
+                        "q",
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                sModelHookDepth.set(sModelHookDepth.get() + 1);
                             }
-                        }
-                    });
+
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                int remaining = Math.max(0, sModelHookDepth.get() - 1);
+                                sModelHookDepth.set(remaining);
+                                if (remaining > 0 || !sSkinOverlayReady) return;
+                                Object res = param.getResult();
+                                if (!(res instanceof Integer)) return;
+                                int orig = (Integer) res;
+                                int editorLess = (Integer) XposedHelpers.callStaticMethod(sInputViewModelClass, "e");
+                                int delta = computeBarDelta(editorLess > 0);
+                                if (delta > 0 && orig > delta) {
+                                    param.setResult(orig - delta);
+                                }
+                            }
+                        });
+            } catch (Throwable t) {
+                MainHook.logTrace("TopBarController hook q() err: " + t);
+            }
         } catch (Throwable t) {
             MainHook.logTrace("TopBarController hookInputViewModel err: " + t);
         }
@@ -255,12 +273,16 @@ public final class TopBarController {
                 protected void beforeHookedMethod(MethodHookParam param) {
                     View root = (View) param.thisObject;
                     sRootRef = new WeakReference<>(root);
-                    if (sMainContainerRef.get() == null) {
+                    ViewGroup mainContainer = sMainContainerRef.get();
+                    if (mainContainer == null) {
                         View mc = findByIdName(root, "keyboard_main_container_area");
                         if (mc instanceof ViewGroup) {
-                            sMainContainerRef = new WeakReference<>((ViewGroup) mc);
+                            mainContainer = (ViewGroup) mc;
+                            sMainContainerRef = new WeakReference<>(mainContainer);
                         }
                     }
+                    View bar = findByIdName(root, "native_candidate_bar");
+                    KeyboardPaddingAndGestureController.bindViews(root, mainContainer, bar);
                 }
 
                 @Override
@@ -268,6 +290,9 @@ public final class TopBarController {
                     View root = (View) param.thisObject;
                     sRootRef = new WeakReference<>(root);
                     syncLayout(root, param.method.getName());
+                    ViewGroup mainContainer = sMainContainerRef.get();
+                    View bar = findByIdName(root, "native_candidate_bar");
+                    KeyboardPaddingAndGestureController.bindViews(root, mainContainer, bar);
                 }
             };
 

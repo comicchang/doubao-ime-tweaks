@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 import java.util.Locale;
 import java.util.regex.Matcher;

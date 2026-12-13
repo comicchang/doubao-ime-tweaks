@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -63,6 +63,20 @@ public final class HiddenConfigSpec {
     }
 
     public static final String VALUE_DEFAULT = "__DEFAULT__";
+
+    public static final String KEY_EN_DIRECT = "english_direct_commit";
+    public static final String KEY_CN_TO_EN_RAW = "cn_to_en_commit_raw";
+    public static final String KEY_NUM1234_TO_SWITCH_IME = "num1234_to_switch_ime";
+    public static final String KEY_SWITCH_IME_PICKER = "switch_ime_use_picker";
+    public static final String KEY_SHRINK_TOPBAR_CN = "shrink_topbar_in_chinese";
+    public static final String KEY_TOPBAR_SCALE_PERCENT = "topbar_scale_percent";
+    public static final String KEY_COMPACT_BOTTOM_BAR = "compact_bottom_bar";
+    public static final String KEY_BOTTOM_BAR_HEIGHT_DP = "bottom_bar_height_dp";
+    public static final String KEY_BOTTOM_BAR_GLASS = "bottom_bar_glass";
+    public static final String KEY_BOTTOM_BAR_OPACITY = "bottom_bar_opacity";
+    public static final String KEY_BOTTOM_BAR_BLUR = "bottom_bar_blur";
+    public static final String KEY_KEYBOARD_BOTTOM_PADDING_DP = "keyboard_bottom_padding_dp";
+    public static final String KEY_SWIPE_DISMISS_TOPBAR = "swipe_dismiss_topbar";
 
     public static final class Option {
         public final String id;
@@ -173,43 +187,97 @@ public final class HiddenConfigSpec {
         // 第 1 页：核心增强（输入行为 + 顶部栏改造）
         // =====================================================================
         list.add(directBool(
-                MainHook.KEY_EN_DIRECT, PAGE_CORE, "输入体验增强", "EN", C_BLUE,
+                KEY_EN_DIRECT, PAGE_CORE, "输入体验增强", "EN", C_BLUE,
                 "英文键盘直接上屏", true,
                 "英文 26 键敲下任意字母直接上屏，不进入拼写检查/下划线候选状态，无需按空格或回车确认。原理是向豆包原生 EnglishDirectInput 注入 52 个大小写英文字母触发集，不影响中文拼音模式。",
                 false));
 
         list.add(directBool(
-                MainHook.KEY_CN_TO_EN_RAW, PAGE_CORE, "输入体验增强", "中/E", C_GREEN,
+                KEY_CN_TO_EN_RAW, PAGE_CORE, "输入体验增强", "中/E", C_GREEN,
                 "中切英直接上屏原字母", true,
                 "中文输入拼音字母后点击中/英切换，直接把已输入的原始字母上屏并清空候选栏（如输入 a 后切英文再打 bc，输出 abc 而不是 啊bc）。",
                 false));
 
         list.add(directBool(
-                MainHook.KEY_NUM1234_TO_SWITCH_IME, PAGE_CORE, "输入体验增强", "IME", C_AMBER,
+                KEY_NUM1234_TO_SWITCH_IME, PAGE_CORE, "输入体验增强", "IME", C_AMBER,
                 "1234 键改为切换输入法", true,
                 "将 26 键数字符号面板里的「1234」键替换为键盘切换图标，点击不再进入九宫格数字盘，而是切换系统输入法。图标覆盖需重启豆包生效，点击拦截实时生效。",
-                false));
+                true));
 
         list.add(directBool(
-                MainHook.KEY_SWITCH_IME_PICKER, PAGE_CORE, "输入体验增强", "列表", C_SLATE,
+                KEY_SWITCH_IME_PICKER, PAGE_CORE, "输入体验增强", "列表", C_SLATE,
                 "切换输入法改为弹出选择框", false,
                 "关闭时点击切换图标直接一键切到下一个输入法（如豆包 ↔ Gboard）；开启时弹出系统输入法选择弹窗。",
                 false));
 
         list.add(directBool(
-                MainHook.KEY_SHRINK_TOPBAR_CN, PAGE_CORE, "顶部工具栏与候选栏", "窄栏", C_TEAL,
+                KEY_SHRINK_TOPBAR_CN, PAGE_CORE, "顶部工具栏与候选栏", "窄栏", C_TEAL,
                 "缩小顶部栏与配套组件（中/英统一）", true,
                 "在中/英/符号等所有键盘模式下，从 C++ 皮肤与 InputViewModel 同源按比例统一缩减顶部栏高度（默认减少 20%，即 80% 高度），并在父容器层对候选栏、工具栏、跨平台粘贴条与语音波形条等所有顶栏组件做等比缩小满宽重排。恒定高度无切换抖动、不拉伸按键且保留顶边呼吸留白。",
                 true));
 
         list.add(enumInt(
-                MainHook.KEY_TOPBAR_SCALE_PERCENT, PAGE_CORE, "顶部工具栏与候选栏", "比例", C_TEAL,
-                "顶部栏高度比例", SourceType.TWEAK, null, MainHook.KEY_TOPBAR_SCALE_PERCENT, null,
+                KEY_TOPBAR_SCALE_PERCENT, PAGE_CORE, "顶部工具栏与候选栏", "比例", C_TEAL,
+                "顶部栏高度比例", SourceType.TWEAK, null, KEY_TOPBAR_SCALE_PERCENT, null,
                 "80%（减少 20%）",
                 new String[]{"默认 80%（高度减少 20%）", "70%（极窄，减少 30%）", "75%（紧凑，减少 25%）", "80%（推荐，减少 20%）", "85%（微缩，减少 15%）", "90%（轻缩，减少 10%）", "95%（略缩，减少 5%）"},
                 new String[]{VALUE_DEFAULT, "70", "75", "80", "85", "90", "95"},
                 "控制顶部栏与 C++ 皮肤顶部留白、内部所有顶栏组件的同步等比缩放系数。默认 80%（竖屏 57dp→45.6dp、输入框拼音模式 51dp→40.8dp）。需开启上方「缩小顶部栏与配套组件」。",
                 true));
+
+        list.add(directBool(
+                KEY_COMPACT_BOTTOM_BAR, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "底栏", C_PURPLE,
+                "压缩 HyperOS 全面屏底部栏", false,
+                "将小米全面屏底部增强栏（切换键盘 / 剪贴板）从原厂 55dp 压缩至设定高度（默认 36dp），保留双按钮并将光标滑动条上移 12dp 避开底部手势条；默认关闭以保留原厂底栏留白，开启或关闭均实时生效无需重启。",
+                false));
+
+        list.add(enumInt(
+                KEY_BOTTOM_BAR_HEIGHT_DP, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "高度", C_PURPLE,
+                "全面屏底部栏目标高度", SourceType.TWEAK, null, KEY_BOTTOM_BAR_HEIGHT_DP, null,
+                "36dp（推荐紧凑）",
+                new String[]{"默认 36dp（推荐紧凑）", "32dp（极窄）", "36dp（推荐）", "40dp（适中）", "44dp（微缩）"},
+                new String[]{VALUE_DEFAULT, "32", "36", "40", "44"},
+                "设置 HyperOS 全面屏底栏压缩后的目标高度（原厂为 55dp）。实时生效，无需重启豆包。",
+                false));
+
+        list.add(directBool(
+                KEY_BOTTOM_BAR_GLASS, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "玻璃", C_BLUE,
+                "底部栏 HyperOS 原生毛玻璃", false,
+                "使用系统 BackgroundBlurDrawable 为全面屏底栏叠加实时模糊与可调透明度；当剪贴板或切换器弹窗覆盖底栏时自动暂切回原厂不透明纯色防止穿帮。实时生效。",
+                false));
+
+        list.add(enumInt(
+                KEY_BOTTOM_BAR_OPACITY, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "透明", C_BLUE,
+                "底部栏毛玻璃透明度", SourceType.TWEAK, null, KEY_BOTTOM_BAR_OPACITY, null,
+                "40%（透度适中）",
+                new String[]{"默认 40%（透度适中）", "20%（偏实）", "30%（轻透）", "40%（推荐）", "55%（通透）", "70%（高透）"},
+                new String[]{VALUE_DEFAULT, "20", "30", "40", "55", "70"},
+                "数值越大底栏越通透（与 XGboard 透明度语义一致），需先开启上方「底部栏 HyperOS 原生毛玻璃」。实时生效。",
+                false));
+
+        list.add(enumInt(
+                KEY_BOTTOM_BAR_BLUR, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "模糊", C_BLUE,
+                "底部栏毛玻璃模糊半径", SourceType.TWEAK, null, KEY_BOTTOM_BAR_BLUR, null,
+                "20（默认柔和）",
+                new String[]{"默认 20（柔和）", "12（轻微）", "20（推荐）", "30（浓郁）", "40（强模糊）"},
+                new String[]{VALUE_DEFAULT, "12", "20", "30", "40"},
+                "控制 BackgroundBlurDrawable 的系统模糊半径，实时生效。",
+                false));
+
+        list.add(enumInt(
+                KEY_KEYBOARD_BOTTOM_PADDING_DP, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "抬高", C_GREEN,
+                "键盘底部额外抬高", SourceType.TWEAK, null, KEY_KEYBOARD_BOTTOM_PADDING_DP, null,
+                "0dp（原厂高度）",
+                new String[]{"默认 0dp（原厂高度）", "6dp", "12dp", "18dp", "24dp", "32dp", "40dp", "48dp"},
+                new String[]{VALUE_DEFAULT, "6", "12", "18", "24", "32", "40", "48"},
+                "在键盘底部额外增加 0–48dp 留白以抬高打字区域；采用双 Tag 记录原厂基准，横竖屏/单手模式切换不漂移，弹起键盘即时生效无需重启。",
+                false));
+
+        list.add(directBool(
+                KEY_SWIPE_DISMISS_TOPBAR, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "下滑", C_AMBER,
+                "顶部栏下滑收起键盘", true,
+                "在顶部候选栏/工具栏区域单指快速向下滑动超过 36dp 时直接收起键盘（自动取消按钮误触，不影响候选词横向滑动）。实时生效，无需重启。",
+                false));
 
         // =====================================================================
         // 第 2 页：引擎与候选（liboime-config + candidate_config + common_config）
@@ -808,6 +876,25 @@ public final class HiddenConfigSpec {
             if (o.page == page) res.add(o);
         }
         return res;
+    }
+
+    /** 校验隐藏配置覆写值是否严格落在声明的合法值域内（过滤未知键、默认值占位与非法档位）。 */
+    public static boolean isValidOverrideValue(Option opt, String raw) {
+        if (opt == null || raw == null || raw.isEmpty() || VALUE_DEFAULT.equals(raw)) {
+            return false;
+        }
+        if (opt.valueType == ValueType.TRISTATE_BOOL || opt.valueType == ValueType.DIRECT_BOOL) {
+            return "true".equals(raw) || "false".equals(raw);
+        }
+        if (opt.choiceValues != null && opt.choiceValues.length > 0) {
+            for (String allowed : opt.choiceValues) {
+                if (raw.equals(allowed) && !VALUE_DEFAULT.equals(allowed)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return false;
     }
 
     private static Option directBool(

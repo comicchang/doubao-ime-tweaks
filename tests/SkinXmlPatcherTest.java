@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 /**
  * 纯 JVM 行为单元测试：验证运行期皮肤 XML 补丁器的精确替换、顶部留白统一缩放与幂等性。

@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 import android.app.Activity;
 import android.app.AlertDialog;
@@ -60,6 +60,13 @@ public class ConfigActivity extends Activity {
     private boolean mSwitchImeUsePicker = false;
     private boolean mShrinkTopBarCn = true;
     private int mTopBarScalePercent = 80;
+    private boolean mCompactBottomBar = false;
+    private int mBottomBarHeightDp = 36;
+    private boolean mBottomBarGlass = false;
+    private int mBottomBarOpacity = 40;
+    private int mBottomBarBlur = 20;
+    private int mKeyboardBottomPaddingDp = 0;
+    private boolean mSwipeDismissTopBar = true;
 
     // 隐藏配置覆写表（仅存非 __DEFAULT__ 的键）
     private final LinkedHashMap<String, String> mHiddenOverrides = new LinkedHashMap<>();
@@ -71,8 +78,11 @@ public class ConfigActivity extends Activity {
     private int mCnCount = 0;
     private int mSwCount = 0;
     private String mTopBarStatus = "等待连接豆包进程…";
+    private String mBottomBarStatus = "等待连接豆包进程…";
+    private String mGestureStatus = "等待连接豆包进程…";
     private String mHiddenStatus = "等待连接豆包进程…";
     private String mTrace = "";
+    private String mLastQueryNonce = "";
 
     private final BroadcastReceiver mReceiver = new BroadcastReceiver() {
         @Override
@@ -134,8 +144,8 @@ public class ConfigActivity extends Activity {
 
         LinearLayout titleCol = new LinearLayout(this);
         titleCol.setOrientation(LinearLayout.VERTICAL);
-        titleCol.addView(ui.text("豆包输入法增强", 24, ui.text, true));
-        TextView sub = ui.text("DoubaoImeTweaks · 体验改造与全量隐藏配置", 12, ui.muted, false);
+        titleCol.addView(ui.text("XDoubaoIME", 24, ui.text, true));
+        TextView sub = ui.text("豆包输入法增强 · HyperOS 底栏/手势与全量隐藏配置", 12, ui.muted, false);
         sub.setPadding(0, ui.dp(2), 0, 0);
         titleCol.addView(sub);
         header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
@@ -538,6 +548,8 @@ public class ConfigActivity extends Activity {
                         + "1234 改切输入法：图标覆盖 " + (mOverlayOk ? "已生效" : "待验证")
                         + "（切换 " + mSwCount + " 次）\n"
                         + "顶部栏改造：" + mTopBarStatus + "\n"
+                        + "HyperOS 底栏：" + mBottomBarStatus + "\n"
+                        + "边距与手势：" + mGestureStatus + "\n"
                         + "隐藏配置引擎：" + mHiddenStatus,
                 13, ui.text, false);
         statusBody.setPadding(0, ui.dp(8), 0, ui.dp(8));
@@ -622,6 +634,9 @@ public class ConfigActivity extends Activity {
         if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) return mNum1234ToSwitchIme;
         if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) return mSwitchImeUsePicker;
         if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) return mShrinkTopBarCn;
+        if (MainHook.KEY_COMPACT_BOTTOM_BAR.equals(id)) return mCompactBottomBar;
+        if (MainHook.KEY_BOTTOM_BAR_GLASS.equals(id)) return mBottomBarGlass;
+        if (MainHook.KEY_SWIPE_DISMISS_TOPBAR.equals(id)) return mSwipeDismissTopBar;
         return false;
     }
 
@@ -631,27 +646,61 @@ public class ConfigActivity extends Activity {
         else if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) mNum1234ToSwitchIme = v;
         else if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) mSwitchImeUsePicker = v;
         else if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) mShrinkTopBarCn = v;
+        else if (MainHook.KEY_COMPACT_BOTTOM_BAR.equals(id)) mCompactBottomBar = v;
+        else if (MainHook.KEY_BOTTOM_BAR_GLASS.equals(id)) mBottomBarGlass = v;
+        else if (MainHook.KEY_SWIPE_DISMISS_TOPBAR.equals(id)) mSwipeDismissTopBar = v;
     }
 
     private String getChoiceStoredValue(HiddenConfigSpec.Option opt) {
         if (MainHook.KEY_TOPBAR_SCALE_PERCENT.equals(opt.id)) {
             return (mTopBarScalePercent == 80) ? HiddenConfigSpec.VALUE_DEFAULT : String.valueOf(mTopBarScalePercent);
         }
+        if (MainHook.KEY_BOTTOM_BAR_HEIGHT_DP.equals(opt.id)) {
+            return (mBottomBarHeightDp == 36) ? HiddenConfigSpec.VALUE_DEFAULT : String.valueOf(mBottomBarHeightDp);
+        }
+        if (MainHook.KEY_BOTTOM_BAR_OPACITY.equals(opt.id)) {
+            return (mBottomBarOpacity == 40) ? HiddenConfigSpec.VALUE_DEFAULT : String.valueOf(mBottomBarOpacity);
+        }
+        if (MainHook.KEY_BOTTOM_BAR_BLUR.equals(opt.id)) {
+            return (mBottomBarBlur == 20) ? HiddenConfigSpec.VALUE_DEFAULT : String.valueOf(mBottomBarBlur);
+        }
+        if (MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP.equals(opt.id)) {
+            return (mKeyboardBottomPaddingDp == 0) ? HiddenConfigSpec.VALUE_DEFAULT : String.valueOf(mKeyboardBottomPaddingDp);
+        }
         String v = mHiddenOverrides.get(opt.id);
         return (v == null) ? HiddenConfigSpec.VALUE_DEFAULT : v;
     }
 
+    private static int parseIntOrDefault(String chosen, int defVal) {
+        if (chosen == null || HiddenConfigSpec.VALUE_DEFAULT.equals(chosen)) {
+            return defVal;
+        }
+        try {
+            return Integer.parseInt(chosen);
+        } catch (Throwable ignored) {
+            return defVal;
+        }
+    }
+
     private void applyChoiceValue(HiddenConfigSpec.Option opt, String chosen) {
         if (MainHook.KEY_TOPBAR_SCALE_PERCENT.equals(opt.id)) {
-            if (HiddenConfigSpec.VALUE_DEFAULT.equals(chosen)) {
-                mTopBarScalePercent = 80;
-            } else {
-                try {
-                    mTopBarScalePercent = Integer.parseInt(chosen);
-                } catch (Throwable ignored) {
-                    mTopBarScalePercent = 80;
-                }
-            }
+            mTopBarScalePercent = parseIntOrDefault(chosen, 80);
+            return;
+        }
+        if (MainHook.KEY_BOTTOM_BAR_HEIGHT_DP.equals(opt.id)) {
+            mBottomBarHeightDp = parseIntOrDefault(chosen, 36);
+            return;
+        }
+        if (MainHook.KEY_BOTTOM_BAR_OPACITY.equals(opt.id)) {
+            mBottomBarOpacity = parseIntOrDefault(chosen, 40);
+            return;
+        }
+        if (MainHook.KEY_BOTTOM_BAR_BLUR.equals(opt.id)) {
+            mBottomBarBlur = parseIntOrDefault(chosen, 20);
+            return;
+        }
+        if (MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP.equals(opt.id)) {
+            mKeyboardBottomPaddingDp = parseIntOrDefault(chosen, 0);
             return;
         }
         if (chosen == null || HiddenConfigSpec.VALUE_DEFAULT.equals(chosen)) {
@@ -715,55 +764,67 @@ public class ConfigActivity extends Activity {
         mSwitchImeUsePicker = sp.getBoolean(MainHook.KEY_SWITCH_IME_PICKER, false);
         mShrinkTopBarCn = sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true);
         mTopBarScalePercent = sp.getInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, 80);
+        mCompactBottomBar = sp.getBoolean(MainHook.KEY_COMPACT_BOTTOM_BAR, false);
+        mBottomBarHeightDp = sp.getInt(MainHook.KEY_BOTTOM_BAR_HEIGHT_DP, 36);
+        mBottomBarGlass = sp.getBoolean(MainHook.KEY_BOTTOM_BAR_GLASS, false);
+        mBottomBarOpacity = sp.getInt(MainHook.KEY_BOTTOM_BAR_OPACITY, 40);
+        mBottomBarBlur = sp.getInt(MainHook.KEY_BOTTOM_BAR_BLUR, 20);
+        mKeyboardBottomPaddingDp = sp.getInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, 0);
+        mSwipeDismissTopBar = sp.getBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, true);
         importOverridesJson(sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
     }
 
     private void saveLocalCache() {
-        openConfigPrefs(this).edit()
-                .putLong(ConfigProvider.KEY_CONFIG_REV, System.currentTimeMillis())
+        SharedPreferences sp = openConfigPrefs(this);
+        long prevRev = sp.getLong(ConfigProvider.KEY_CONFIG_REV, 0L);
+        long nextRev = Math.max(System.currentTimeMillis(), prevRev + 1L);
+        sp.edit()
+                .putLong(ConfigProvider.KEY_CONFIG_REV, nextRev)
                 .putBoolean(MainHook.KEY_EN_DIRECT, mEnDirect)
                 .putBoolean(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw)
                 .putBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme)
                 .putBoolean(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker)
                 .putBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn)
                 .putInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent)
+                .putBoolean(MainHook.KEY_COMPACT_BOTTOM_BAR, mCompactBottomBar)
+                .putInt(MainHook.KEY_BOTTOM_BAR_HEIGHT_DP, mBottomBarHeightDp)
+                .putBoolean(MainHook.KEY_BOTTOM_BAR_GLASS, mBottomBarGlass)
+                .putInt(MainHook.KEY_BOTTOM_BAR_OPACITY, mBottomBarOpacity)
+                .putInt(MainHook.KEY_BOTTOM_BAR_BLUR, mBottomBarBlur)
+                .putInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, mKeyboardBottomPaddingDp)
+                .putBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, mSwipeDismissTopBar)
                 .putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson())
                 .commit();
+    }
+
+    private String nextNonce() {
+        mLastQueryNonce = Long.toHexString(System.nanoTime()) + "-" + Integer.toHexString(hashCode());
+        return mLastQueryNonce;
     }
 
     private void sendQuery() {
         Intent i = new Intent(MainHook.ACTION_QUERY_STATE);
         i.setPackage(MainHook.TARGET_PKG);
+        i.putExtra("query_nonce", nextNonce());
         sendBroadcast(i);
     }
 
     private void persistAndPush() {
         saveLocalCache();
+        // 仅发送无负载通知广播，由豆包侧从权威 ConfigProvider 拉取配置，防止第三方伪造广播篡改设置
         Intent i = new Intent(MainHook.ACTION_SET_CONFIG);
         i.setPackage(MainHook.TARGET_PKG);
-        i.putExtra(MainHook.KEY_EN_DIRECT, mEnDirect);
-        i.putExtra(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw);
-        i.putExtra(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme);
-        i.putExtra(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker);
-        i.putExtra(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn);
-        i.putExtra(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent);
-        i.putExtra(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson());
+        i.putExtra("query_nonce", nextNonce());
         sendBroadcast(i);
     }
 
     private void applyRemoteState(Intent intent) {
-        mConnected = intent.getBooleanExtra("active", false);
-        mEnDirect = intent.getBooleanExtra(MainHook.KEY_EN_DIRECT, mEnDirect);
-        mCnToEnRaw = intent.getBooleanExtra(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw);
-        mNum1234ToSwitchIme = intent.getBooleanExtra(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme);
-        mSwitchImeUsePicker = intent.getBooleanExtra(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker);
-        mShrinkTopBarCn = intent.getBooleanExtra(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn);
-        mTopBarScalePercent = intent.getIntExtra(MainHook.KEY_TOPBAR_SCALE_PERCENT, mTopBarScalePercent);
-        String json = intent.getStringExtra(MainHook.KEY_HIDDEN_OVERRIDES_JSON);
-        if (json != null) {
-            importOverridesJson(json);
+        // 校验本次查询 nonce，拒绝外部伪造状态回包；且绝不用回包广播覆盖本地权威配置
+        String respNonce = intent.getStringExtra("query_nonce");
+        if (mLastQueryNonce.isEmpty() || !mLastQueryNonce.equals(respNonce)) {
+            return;
         }
-        saveLocalCache();
+        mConnected = intent.getBooleanExtra("active", false);
 
         mTriggersInjected = intent.getBooleanExtra("triggers_injected", false);
         mOverlayOk = intent.getBooleanExtra("overlay_verified", false);
@@ -772,6 +833,10 @@ public class ConfigActivity extends Activity {
         mSwCount = intent.getIntExtra("switch_ime_count", 0);
         String tb = intent.getStringExtra("topbar_status");
         if (tb != null) mTopBarStatus = tb;
+        String bb = intent.getStringExtra("bottombar_status");
+        if (bb != null) mBottomBarStatus = bb;
+        String gs = intent.getStringExtra("gesture_status");
+        if (gs != null) mGestureStatus = gs;
         String hs = intent.getStringExtra("hidden_status");
         if (hs != null) mHiddenStatus = hs;
         String tr = intent.getStringExtra("trace");

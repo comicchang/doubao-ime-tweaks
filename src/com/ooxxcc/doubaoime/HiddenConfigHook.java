@@ -1,4 +1,4 @@
-package com.local.doubaoime;
+package com.ooxxcc.doubaoime;
 
 import org.json.JSONObject;
 
@@ -29,9 +29,10 @@ import de.robv.android.xposed.XposedHelpers;
  */
 public final class HiddenConfigHook {
 
-    private static final ConcurrentHashMap<String, String> sOverrides = new ConcurrentHashMap<>();
+    private static volatile Map<String, String> sOverrides = Collections.emptyMap();
     private static final ConcurrentHashMap<Class<?>, Map<String, Field>> sSerializedFieldCache = new ConcurrentHashMap<>();
     private static final Set<String> REMOTE_METHODS = collectRemoteMethods();
+    private static final Map<String, HiddenConfigSpec.Option> LOCAL_PREF_INDEX = buildLocalPrefIndex();
 
     private static volatile WeakReference<Object> sInputSettingsImplRef = new WeakReference<>(null);
     private static volatile Class<?> sKeyboardJniClass;
@@ -54,20 +55,46 @@ public final class HiddenConfigHook {
         return Collections.unmodifiableSet(set);
     }
 
+    private static Map<String, HiddenConfigSpec.Option> buildLocalPrefIndex() {
+        Map<String, HiddenConfigSpec.Option> map = new HashMap<>();
+        for (HiddenConfigSpec.Option o : HiddenConfigSpec.ALL_OPTIONS) {
+            if (o.targetKey != null && !o.targetKey.isEmpty()
+                    && (o.sourceType == HiddenConfigSpec.SourceType.LOCAL_PREF
+                    || o.sourceType == HiddenConfigSpec.SourceType.GATE_HOOK
+                    || o.sourceType == HiddenConfigSpec.SourceType.ENGINE_JSON)) {
+                map.put(o.targetKey, o);
+            }
+            if (o.extraKey != null && !o.extraKey.isEmpty()) {
+                map.put(o.extraKey, o);
+            }
+        }
+        return Collections.unmodifiableMap(map);
+    }
+
+    /** 校验覆写值是否严格落在 HiddenConfigSpec 声明的合法值域内。 */
+    public static boolean isValidOverrideValue(HiddenConfigSpec.Option opt, String raw) {
+        return HiddenConfigSpec.isValidOverrideValue(opt, raw);
+    }
+
     public static void loadFromJson(String jsonStr) {
-        sOverrides.clear();
-        if (jsonStr == null || jsonStr.isEmpty()) return;
+        if (jsonStr == null || jsonStr.isEmpty()) {
+            sOverrides = Collections.emptyMap();
+            return;
+        }
         try {
             JSONObject obj = new JSONObject(jsonStr);
+            Map<String, String> next = new HashMap<>();
             Iterator<String> it = obj.keys();
             while (it.hasNext()) {
                 String k = it.next();
                 String v = obj.optString(k, HiddenConfigSpec.VALUE_DEFAULT);
-                if (v != null && !v.isEmpty() && !HiddenConfigSpec.VALUE_DEFAULT.equals(v)
-                        && HiddenConfigSpec.BY_ID.containsKey(k)) {
-                    sOverrides.put(k, v);
+                HiddenConfigSpec.Option opt = HiddenConfigSpec.BY_ID.get(k);
+                if (isValidOverrideValue(opt, v)) {
+                    next.put(k, v);
                 }
             }
+            // 原子引用替换，读方绝不会观察到 clear+put 之间的瞬时空表
+            sOverrides = Collections.unmodifiableMap(next);
         } catch (Throwable t) {
             MainHook.logTrace("HiddenConfigHook loadFromJson err: " + t);
         }
@@ -294,18 +321,13 @@ public final class HiddenConfigHook {
 
     private static Object resolveLocalPrefOverride(String prefKey, Object origValue) {
         if (prefKey == null) return null;
-        for (HiddenConfigSpec.Option o : HiddenConfigSpec.ALL_OPTIONS) {
-            String raw = sOverrides.get(o.id);
-            if (raw == null) continue;
-            boolean matchPrimary = prefKey.equals(o.targetKey)
-                    && (o.sourceType == HiddenConfigSpec.SourceType.LOCAL_PREF
-                    || o.sourceType == HiddenConfigSpec.SourceType.GATE_HOOK
-                    || o.sourceType == HiddenConfigSpec.SourceType.ENGINE_JSON);
-            boolean matchExtra = o.extraKey != null && prefKey.equals(o.extraKey);
-            if (!matchPrimary && !matchExtra) continue;
-            return coerceValue(o.valueType, raw, origValue);
-        }
-        return null;
+        Map<String, String> cur = sOverrides;
+        if (cur.isEmpty()) return null;
+        HiddenConfigSpec.Option o = LOCAL_PREF_INDEX.get(prefKey);
+        if (o == null) return null;
+        String raw = cur.get(o.id);
+        if (raw == null) return null;
+        return coerceValue(o.valueType, raw, origValue);
     }
 
     private static void patchRemotePojo(String methodName, Object pojo) {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 构建 DoubaoImeTweaks (com.local.doubaoime) Xposed/Vector 模块 APK
+# 构建 DoubaoImeTweaks (com.ooxxcc.doubaoime) Xposed/Vector 模块 APK
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"

@@ -8,9 +8,16 @@ check: test-java test-unit test-immunity docs-check
 test-java:
 	@mkdir -p out/test-classes
 	@javac --release 11 -d out/test-classes \
-		src/com/local/doubaoime/SkinXmlPatcher.java \
-		tests/SkinXmlPatcherTest.java
-	@java -cp out/test-classes com.local.doubaoime.SkinXmlPatcherTest
+		src/com/ooxxcc/doubaoime/SkinXmlPatcher.java \
+		src/com/ooxxcc/doubaoime/HiddenConfigSpec.java \
+		src/com/ooxxcc/doubaoime/SwipeDismissGesture.java \
+		src/com/ooxxcc/doubaoime/ApkSymbolCache.java \
+		tests/SkinXmlPatcherTest.java \
+		tests/HiddenConfigSpecTest.java \
+		tests/SwipeAndCacheTest.java
+	@java -cp out/test-classes com.ooxxcc.doubaoime.SkinXmlPatcherTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.HiddenConfigSpecTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.SwipeAndCacheTest
 
 test-unit:
 	python3 -m unittest discover -s tests -p "test_*.py" -v

@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 (2026-12-13)
+- 对外品牌升级为 **XDoubaoIME**（保持包名 `com.ooxxcc.doubaoime` 与签名密钥完全不变，支持无损覆盖安装）。
+- 新增 **HyperOS 全面屏底部栏瘦身**（`HyperBottomBarController`）：将小米底栏从 `55dp` 幂等压缩至 `32–44dp`（默认 `36dp`），保留左右按钮、上抬光标滑动条 `12dp` 避开底部手势条，并支持无重启还原原厂高度。
+- 新增 **底部栏 HyperOS 原生毛玻璃与弹窗防穿透**：经 `ViewRootImpl.createBackgroundBlurDrawable()` 叠加系统实时模糊与可调透明度/模糊半径，监听 `PopupWindow` 重叠自动切回纯色防止穿帮，缺接口自动熔断。
+- 新增 **键盘底部实时抬高（0–48dp）** 与 **顶栏下滑收起键盘**（`KeyboardPaddingAndGestureController` + 纯 Java `SwipeDismissGesture`）：双 Tag 防漂移 + `onWindowShown` 无重启生效；顶栏单指下滑超 `36dp` 自动发 `ACTION_CANCEL` 消除误触后收起键盘。
+- 新增 **APK 版本戳反射符号缓存**（`ApkSymbolCache`，含原子 `tmp+rename` 写盘与 `FAIL` 负缓存），加速 `InputConnectionWrapper` 解析并在宿主更新后自动失效重查。
+- 同步完成三方专家团审计加固（`ConfigProvider` UID 白名单、无负载广播同步、去明文击键日志、输入事务 `try/finally` 与 89 项合法值域白名单）并补齐 `HiddenConfigSpecTest` 与 `SwipeAndCacheTest`。
+
 ## 1.2.1 (2026-12-11)
 - 重构顶部栏缩高/隐藏为 **C++ 皮肤 + Java `InputViewModel` 单一真源 1:1 对齐**，彻底移除负 `topMargin` 方案，解决布局回弹闪跳、灰边错位与按钮遮挡按键区问题。
 - 扩展 `SkinXmlPatcher` 运行期补丁：同步缩放 `style.xml` / `land/style.xml` 顶部 `padding1x`，并为 `input_kbd_english26.xml` 独立克隆 `cls_input_kbd_en_adaptive`（避免被 C++ `SyncPinyinEditorLayout` 覆写），补充全套 JVM 单测。
