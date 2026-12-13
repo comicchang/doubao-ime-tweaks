@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.0 (2026-12-14)
+- 新增 **Gboard ↔ 豆包语音桥接**（`GboardVoiceRelayHook` + `DoubaoVoiceRelayController` + 纯 Java `VoiceRelayState`）：日常用 Gboard 打字时，点 Gboard 原生麦克风或 HyperOS 底栏语音键自动切到豆包并开麦，识别文本上屏后静默 0.9s 或语音面板关闭时自动切回 Gboard。
+- 作用域扩展至 `com.google.android.inputmethod.latin`；`ConfigProvider` 新增进程内一次性桥接令牌（8s TTL、一次性消费）并放行 Gboard 调用方，跨进程零落盘。
+- 配置面板「语音 AI」页新增「Gboard 语音桥接」卡片：总开关默认关闭 + 麦克风/HyperOS 底栏/自动切回 3 个子开关；`AndroidManifest` 补齐 Android 11+ `<queries>` 包可见性。
+- 新增 `VoiceRelayStateTest` 纯 JVM 回归（正常桥接 / TTL 过期 / 一次性消费 / 无上屏取消 / 多段口述不误切 / 超时失效）并接入 `make check`。
+
 ## 1.3.0 (2026-12-13)
 - 对外品牌升级为 **XDoubaoIME**（保持包名 `com.ooxxcc.doubaoime` 与签名密钥完全不变，支持无损覆盖安装）。
 - 新增 **HyperOS 全面屏底部栏瘦身**（`HyperBottomBarController`）：将小米底栏从 `55dp` 幂等压缩至 `32–44dp`（默认 `36dp`），保留左右按钮、上抬光标滑动条 `12dp` 避开底部手势条，并支持无重启还原原厂高度。

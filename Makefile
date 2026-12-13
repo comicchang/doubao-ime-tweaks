@@ -12,12 +12,15 @@ test-java:
 		src/com/ooxxcc/doubaoime/HiddenConfigSpec.java \
 		src/com/ooxxcc/doubaoime/SwipeDismissGesture.java \
 		src/com/ooxxcc/doubaoime/ApkSymbolCache.java \
+		src/com/ooxxcc/doubaoime/VoiceRelayState.java \
 		tests/SkinXmlPatcherTest.java \
 		tests/HiddenConfigSpecTest.java \
-		tests/SwipeAndCacheTest.java
+		tests/SwipeAndCacheTest.java \
+		tests/VoiceRelayStateTest.java
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SkinXmlPatcherTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HiddenConfigSpecTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SwipeAndCacheTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.VoiceRelayStateTest
 
 test-unit:
 	python3 -m unittest discover -s tests -p "test_*.py" -v

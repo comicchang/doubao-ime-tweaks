@@ -21,6 +21,7 @@
 
 - **English 26-Key Direct Commit**: Letters commit immediately in English 26-key mode without entering spell-check composition, by populating Doubao's native `EnglishDirectInput` trigger list with all 52 ASCII letters (`a–z`, `A–Z`). Chinese modes remain untouched.
 - **Raw Letter Commit on CN → EN Switch**: Switching from Chinese to English mid-composition commits the exact raw preedit letters instead of converting them into a Chinese candidate (e.g. `a` + switch + `bc` → `abc`).
+- **Gboard → Doubao Voice Relay (off by default)**: While typing on Gboard, tapping Gboard's mic key or the HyperOS bottom-bar voice key transparently switches to Doubao IME and starts speech recognition, then returns to Gboard about 0.9s after recognized text is committed (or when the voice panel closes). IME IDs are resolved at runtime; if Doubao is not enabled, Gboard keeps its native behavior. Enable both `com.google.android.inputmethod.latin` and `com.bytedance.android.doubaoime` in the module's Xposed scope.
 - **`1234` Key → Switch Input Method**: Replaces the 9-grid numeric `1234` button in the 26-key number+symbol board with a keyboard switcher icon and switches to the next IME (or opens the system IME picker). The glyph overlay is generated dynamically at runtime from the host app's own assets — zero proprietary XML files are distributed in this repo.
 - **Uniform Top Toolbar / Candidate Bar Compact Scaling (Native C++ Skin + `InputViewModel` 1:1 Sync)**:
   - **20% shorter across both Chinese & English modes (configurable 70%–95%)**: Scales C++ `padding1x` top padding and Java `InputViewModel` getters in lockstep with a constant height across all boards (preserving natural top breathing room, zero CN↔EN flicker, and `mViewStretchScale = 1.0` with zero stretching), while scaling all top-bar slot children (`CandidateToolbarHostLayout`, `ImeToolBarContainer` cross-platform paste bar, `AsrWaveView`, etc.) uniformly from their shared parent `keyboard_main_container_area`. (Restart Doubao IME after changing top-bar height scale.)
@@ -37,7 +38,7 @@ Cross-process configuration stays reliable even under aggressive background free
 ## Quick Start
 
 1. Install `DoubaoImeTweaks.apk`.
-2. Enable the module in LSPosed / Vector with scope set to **Doubao IME** (`com.bytedance.android.doubaoime`), then force-stop and reopen the keyboard.
+2. Enable the module in LSPosed / Vector with scope set to **Doubao IME** (`com.bytedance.android.doubaoime`); for the Gboard voice relay, also check **Gboard** (`com.google.android.inputmethod.latin`), then force-stop and reopen the keyboard.
 3. Open **DoubaoImeTweaks** to customize top-bar scale or toggle any hidden engine/remote setting.
 
 ## Offline Verification & Build

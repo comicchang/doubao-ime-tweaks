@@ -68,6 +68,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     public static final String MODULE_PKG = "com.ooxxcc.doubaoime";
     public static final String TARGET_PKG = "com.bytedance.android.doubaoime";
+    public static final String GBOARD_PKG = "com.google.android.inputmethod.latin";
     public static final String TAG = "DoubaoImeTweaks";
 
     public static final String ACTION_QUERY_STATE = "com.ooxxcc.doubaoime.QUERY_STATE";
@@ -88,8 +89,14 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public static final String KEY_KEYBOARD_BOTTOM_PADDING_DP = HiddenConfigSpec.KEY_KEYBOARD_BOTTOM_PADDING_DP;
     public static final String KEY_SWIPE_DISMISS_TOPBAR = HiddenConfigSpec.KEY_SWIPE_DISMISS_TOPBAR;
     public static final String KEY_HIDDEN_OVERRIDES_JSON = "hidden_overrides_json";
+
+    /** Gboard ↔ 豆包语音桥接：总开关默认关闭，零意外副作用。 */
+    public static final String KEY_GBOARD_VOICE_RELAY_ENABLE = "gboard_voice_relay_enable";
+    public static final String KEY_GBOARD_VOICE_INTERCEPT_MIC = "gboard_voice_intercept_mic";
+    public static final String KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR = "gboard_voice_intercept_hyper_bar";
+    public static final String KEY_GBOARD_VOICE_AUTO_RETURN = "gboard_voice_auto_return";
     private static final String PREF_NAME = "doubao_ime_tweaks_prefs";
-    private static final String MODULE_CACHE_VER = "1.3";
+    private static final String MODULE_CACHE_VER = "1.4";
 
     private static final int MODE_ENGLISH26 = 2;
     private static final int BOARD_NUMBER_SYMBOL_EN = 8;
@@ -194,6 +201,11 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        // Gboard 仅挂载语音桥接拦截（不加载豆包专属 JNI/皮肤 Hook）
+        if (GBOARD_PKG.equals(lpparam.packageName)) {
+            GboardVoiceRelayHook.installHooks(lpparam.classLoader);
+            return;
+        }
         if (!TARGET_PKG.equals(lpparam.packageName)) return;
         // 仅在主进程（IME 服务所在进程）安装 Hook
         if (!TARGET_PKG.equals(lpparam.processName)) return;
@@ -207,6 +219,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         HyperBottomBarController.installHooks(lpparam.classLoader);
         KeyboardPaddingAndGestureController.installHooks();
         HiddenConfigHook.installHooks(lpparam.classLoader);
+        DoubaoVoiceRelayController.installHooks(lpparam.classLoader);
     }
 
     private void hookApplication(ClassLoader cl) {

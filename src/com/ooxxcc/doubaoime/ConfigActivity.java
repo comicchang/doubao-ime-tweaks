@@ -68,6 +68,12 @@ public class ConfigActivity extends Activity {
     private int mKeyboardBottomPaddingDp = 0;
     private boolean mSwipeDismissTopBar = true;
 
+    // Gboard ↔ 豆包语音桥接
+    private boolean mGboardRelayEnable = false;
+    private boolean mGboardRelayMic = true;
+    private boolean mGboardRelayHyperBar = true;
+    private boolean mGboardRelayAutoReturn = true;
+
     // 隐藏配置覆写表（仅存非 __DEFAULT__ 的键）
     private final LinkedHashMap<String, String> mHiddenOverrides = new LinkedHashMap<>();
 
@@ -289,6 +295,11 @@ public class ConfigActivity extends Activity {
             return;
         }
 
+        // 语音与 AI 页顶部：Gboard 语音桥接卡片
+        if (mCurrentPage == HiddenConfigSpec.PAGE_VOICE_AI) {
+            renderGboardRelayCard();
+        }
+
         // 分页说明提示卡片
         renderPageIntroBanner(mCurrentPage);
 
@@ -332,6 +343,61 @@ public class ConfigActivity extends Activity {
         tv.setPadding(0, ui.dp(6), 0, ui.dp(6));
         card.addView(tv);
         mContentContainer.addView(card, clp);
+    }
+
+    /** 「语音与 AI」页顶部的 Gboard 语音桥接卡片（4 个开关 + 作用域提示）。 */
+    private void renderGboardRelayCard() {
+        mContentContainer.addView(ui.sectionHeader("Gboard 语音桥接"));
+        LinearLayout card = ui.card();
+
+        TextView hint = ui.text(
+                "打字用 Gboard，按住语音时自动切到豆包开麦，语音上屏并结束录音后自动切回 Gboard。"
+                        + "需在 LSPosed/Vector 中同时勾选 Gboard 与豆包两个作用域；"
+                        + "点右上角「重启」会按作用域同时重启两者使配置立即生效。",
+                11, ui.muted, false);
+        hint.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        card.addView(hint);
+        card.addView(ui.divider());
+
+        card.addView(gboardRelayRow("G", ui.accent,
+                "启用 Gboard 语音桥接",
+                "总开关（默认关闭）。关闭时 Gboard 语音行为完全不变。",
+                mGboardRelayEnable, MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE));
+        card.addView(ui.divider());
+        card.addView(gboardRelayRow("麦", ui.green,
+                "拦截 Gboard 麦克风键",
+                "点 Gboard 原生麦克风/语音搜索时改为切到豆包开麦（含键盘内语音按钮）。",
+                mGboardRelayMic, MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC));
+        card.addView(ui.divider());
+        card.addView(gboardRelayRow("栏", ui.amber,
+                "拦截 HyperOS 底栏语音键",
+                "HyperOS 全面屏底栏的语音键同样桥接到豆包，而不是交给 Gboard 原生语音。",
+                mGboardRelayHyperBar, MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR));
+        card.addView(ui.divider());
+        card.addView(gboardRelayRow("回", ui.accent,
+                "语音结束后自动切回 Gboard",
+                "识别文本上屏后静默约 0.9 秒、或语音面板关闭时自动回到 Gboard；关闭则停留在豆包。",
+                mGboardRelayAutoReturn, MainHook.KEY_GBOARD_VOICE_AUTO_RETURN));
+
+        mContentContainer.addView(card);
+    }
+
+    private View gboardRelayRow(String badge, int color, String title, String desc,
+                                boolean checked, final String key) {
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener((b, isChecked) -> {
+            setGboardRelayFlag(key, isChecked);
+            persistAndPush();
+        });
+        return ui.switchRow(badge, color, title, desc, sw);
+    }
+
+    private void setGboardRelayFlag(String key, boolean v) {
+        if (MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE.equals(key)) mGboardRelayEnable = v;
+        else if (MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC.equals(key)) mGboardRelayMic = v;
+        else if (MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR.equals(key)) mGboardRelayHyperBar = v;
+        else if (MainHook.KEY_GBOARD_VOICE_AUTO_RETURN.equals(key)) mGboardRelayAutoReturn = v;
     }
 
     private void renderPrivacyPresetBar() {
@@ -771,6 +837,10 @@ public class ConfigActivity extends Activity {
         mBottomBarBlur = sp.getInt(MainHook.KEY_BOTTOM_BAR_BLUR, 20);
         mKeyboardBottomPaddingDp = sp.getInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, 0);
         mSwipeDismissTopBar = sp.getBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, true);
+        mGboardRelayEnable = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
+        mGboardRelayMic = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
+        mGboardRelayHyperBar = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
+        mGboardRelayAutoReturn = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true);
         importOverridesJson(sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
     }
 
@@ -793,6 +863,10 @@ public class ConfigActivity extends Activity {
                 .putInt(MainHook.KEY_BOTTOM_BAR_BLUR, mBottomBarBlur)
                 .putInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, mKeyboardBottomPaddingDp)
                 .putBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, mSwipeDismissTopBar)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, mGboardRelayEnable)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, mGboardRelayMic)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, mGboardRelayHyperBar)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, mGboardRelayAutoReturn)
                 .putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson())
                 .commit();
     }
