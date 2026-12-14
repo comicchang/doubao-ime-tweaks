@@ -297,17 +297,10 @@ public final class SamiInProcessRunner {
         }
 
         int[] retArr = new int[]{-1};
-        // TTNet 动态引擎初始化（镜像官方 InitTTNetDynamicContext；
-        // 缺失时 native 报 "ttnet use inject mode, but not inited" 且 Cronet_Engine_StartWithParams=-300）。
-        try {
-            long tRet = bridge.Native_SAMICoreInitContext(
-                    SAMICoreContextType.TTNETDynamicInit.getValue(), null);
-            emit(callback, "LOG", "TTNetDynamicInit ret=" + tRet);
-        } catch (Throwable t) {
-            emit(callback, "LOG", "TTNetDynamicInit err: " + t.getMessage());
-        }
         // 引擎连接池初始化（镜像官方 e6.b：InitConnectPool + AddConnectPoolClient；
         // 缺失时 createHandle 报 185002 SAMI_CREATE_CLIENT_INIT_ERROR）。
+        // 注意：不再调用 TTNetDynamicInit —— SDK 固定 inject 模式且 Gboard 进程无宿主
+        // TTNet engine，调用会导致 initEngine 空指针 SIGSEGV（tombstone_12/15 实证）。
         SAMICoreConnectPoolSetting poolSetting = new SAMICoreConnectPoolSetting();
         poolSetting.retryCnt = 5;
         poolSetting.retryIntervalTime = 500;
