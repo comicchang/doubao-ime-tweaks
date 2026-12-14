@@ -19,15 +19,10 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
-import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
-import com.ooxxcc.evaui.EvaTelemetryViews.AlertPlateView;
-import com.ooxxcc.evaui.EvaTelemetryViews.HexFieldView;
-import com.ooxxcc.evaui.EvaTelemetryViews.MagiTriadView;
-import com.ooxxcc.evaui.EvaTelemetryViews.SegmentedMeterView;
 import com.ooxxcc.evaui.EvaUi;
 
 import org.json.JSONObject;
@@ -80,6 +75,9 @@ public class ConfigActivity extends Activity {
     private boolean mGboardRelayEnable = false;
     private boolean mGboardRelayMic = true;
     private boolean mGboardRelayHyperBar = true;
+    private boolean mGboardDirectCommit = true;
+    private boolean mGboardOrganizingHint = true;
+    private boolean mGboardInProcess = false;
     private boolean mGboardRelaySpaceLongPress = true;
     private int mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.DEFAULT_HOLD_MS;
     private boolean mGboardRelayAutoReturn = true;
@@ -341,8 +339,6 @@ public class ConfigActivity extends Activity {
             return;
         }
 
-        renderMagiCommandPanel();
-
         if (mCurrentPage == HiddenConfigSpec.PAGE_STATUS) {
             renderStatusPage();
             return;
@@ -363,75 +359,6 @@ public class ConfigActivity extends Activity {
 
         List<HiddenConfigSpec.Option> pageOptions = HiddenConfigSpec.optionsForPage(mCurrentPage);
         renderGroupedOptions(pageOptions);
-    }
-
-    /** MAGI-01 指挥面板：IME/GBOARD/SAMI 三节点共识 + 六分区热力六角格 + 覆写覆盖率/顶栏缩放仪表。 */
-    private void renderMagiCommandPanel() {
-        mContentContainer.addView(ui.sectionHeader("指挥面板", "MAGI-01.CMD"));
-        LinearLayout card = ui.card(ui.green);
-
-        boolean samiBundled = StandaloneSamiBridge.resolveNativeLibDir(this, getApplicationInfo().sourceDir) != null;
-        MagiTriadView triad = ui.magiTriad(
-                new String[]{"HOOK", "GBOARD", "SAMI"},
-                new int[]{
-                        MagiTriadView.STATE_ONLINE,
-                        mGboardRelayEnable ? MagiTriadView.STATE_ONLINE : MagiTriadView.STATE_OFFLINE,
-                        samiBundled ? MagiTriadView.STATE_ONLINE : MagiTriadView.STATE_DEGRADED
-                },
-                mGboardRelayEnable ? (samiBundled ? "READY" : "LINK") : "STANDBY");
-        card.addView(triad, ui.lpMatchWrap(0, 8));
-
-        // 六分区热力六角格：覆写密度着色，点击直跳分区
-        int pages = HiddenConfigSpec.PAGE_TITLES.length;
-        HexFieldView hex = ui.hexField(3, (pages + 2) / 3);
-        for (int i = 0; i < pages; i++) {
-            int over = countOverridesInPage(i);
-            hex.setCellLabel(i, pageShortCode(i));
-            hex.setCellState(i, pageZone(over));
-            if (i == mCurrentPage) {
-                hex.setSelected(i);
-            }
-        }
-        hex.setOnCellTap(pIdx -> {
-            if (pIdx < 0 || pIdx >= HiddenConfigSpec.PAGE_TITLES.length) return;
-            mCurrentPage = pIdx;
-            if (!mSearchQuery.isEmpty()) {
-                mSearchInput.setText("");
-                mSearchQuery = "";
-            }
-            renderTabs();
-            renderCurrentPage();
-            mContentScroll.scrollTo(0, 0);
-        });
-        card.addView(hex, ui.lpMatchWrap(0, 8));
-
-        // 覆写覆盖率 + 顶栏缩放比例条
-        float cover = mHiddenOverrides.size() / (float) Math.max(1, HiddenConfigSpec.ALL_OPTIONS.size());
-        SegmentedMeterView coverMeter = ui.segmentedMeter(
-                16, cover, "OVERRIDE COVERAGE " + mHiddenOverrides.size() + "/" + HiddenConfigSpec.ALL_OPTIONS.size());
-        card.addView(coverMeter, ui.lpMatchWrap(0, 6));
-        SharedPreferences sp = openConfigPrefs(this);
-        int scale = sp.getInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, 80);
-        boolean shrink = sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true);
-        SegmentedMeterView scaleMeter = ui.segmentedMeter(
-                10, shrink ? Math.min(1f, scale / 100f) : 0f, "TOPBAR SCALE " + (shrink ? scale + "%" : "OFF"));
-        card.addView(scaleMeter, ui.lpMatchWrap(0, 6));
-
-        mContentContainer.addView(card, ui.lpMatchWrap(0, 8));
-    }
-
-    private static String pageShortCode(int pageIdx) {
-        String[] titles = HiddenConfigSpec.PAGE_TITLES;
-        String t = (pageIdx >= 0 && pageIdx < titles.length) ? titles[pageIdx] : "P" + pageIdx;
-        return t.length() <= 3 ? t : t.substring(0, 2);
-    }
-
-    private static int pageZone(int overrides) {
-        if (overrides <= 0) return HexFieldView.STATE_OFF;
-        if (overrides <= 3) return HexFieldView.STATE_DIM;
-        if (overrides <= 8) return HexFieldView.STATE_NOMINAL;
-        if (overrides <= 14) return HexFieldView.STATE_WARN;
-        return HexFieldView.STATE_CRIT;
     }
 
     private void renderPageIntroBanner(int page) {
@@ -477,15 +404,11 @@ public class ConfigActivity extends Activity {
 
         boolean samiBundled = StandaloneSamiBridge.resolveNativeLibDir(this, getApplicationInfo().sourceDir) != null;
 
-        // 语音模式状态牌
-        AlertPlateView modePlate = ui.alertPlate(
-                samiBundled ? "SAMI IN-PROCESS // 进程内引擎" : "CROSS-PROCESS // 跨进程模式",
-                !samiBundled);
-        modePlate.setPlateSubtitle(samiBundled
-                ? "Gboard 进程内独立 SAMICore · 零冻结 · 可卸载豆包"
-                : "需 UNFREEZE 放行防冻结 + 保持豆包常驻");
-        card.addView(modePlate, ui.lpMatchWrap(0, 8));
-        card.addView(ui.divider());
+        TextView modeTag = ui.mono(
+                samiBundled ? "ENGINE // 进程内独立 SAMICore 就绪" : "ENGINE // 跨进程无头豆包语音模式",
+                9.5f, samiBundled ? ui.green : ui.accent, true);
+        modeTag.setPadding(0, ui.dp(6), 0, ui.dp(2));
+        card.addView(modeTag);
 
         String modeHint = samiBundled
                 ? "当前 APK 已内置独立 SAMICore 引擎（Gboard 进程内直跑，零冻结、零跨进程，导入 DID 后可直接卸载豆包输入法）。"
@@ -494,7 +417,7 @@ public class ConfigActivity extends Activity {
                 "100% 保留 Gboard 原生界面、动画与空格滑动光标，不切输入法、不在键盘之间跳来跳去。"
                         + modeHint,
                 11.5f, ui.muted, false);
-        hint.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        hint.setPadding(0, ui.dp(4), 0, ui.dp(8));
         card.addView(hint);
         card.addView(ui.divider());
 
@@ -502,6 +425,21 @@ public class ConfigActivity extends Activity {
                 "启用 Gboard + 豆包无头语音引擎",
                 "开启后接管 Gboard 底层 SpeechRecognitionFacilitator，保留全部原生按键与 UI。",
                 mGboardRelayEnable, MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE));
+        card.addView(ui.divider());
+        card.addView(gboardRelayRow("DIRECT", ui.accent,
+                "识别结果直上屏输入框",
+                "整句出完后自动提交到当前输入框（不停留候选区），无需手动点选。",
+                mGboardDirectCommit, MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT));
+        card.addView(ui.divider());
+        card.addView(gboardRelayRow("PROC", ui.red,
+                "进程内直跑引擎（开发中，易崩）",
+                "默认关闭：TTNet 传输引擎移植未完成，开启后进程内引擎会崩溃。稳定形态为豆包进程引擎。",
+                mGboardInProcess, MainHook.KEY_GBOARD_VOICE_IN_PROCESS));
+        card.addView(ui.divider());
+        card.addView(gboardRelayRow("ORG", ui.yellow,
+                "整理中…状态提示",
+                "AI 润色期间候选区实时显示整理进度与中间稿。",
+                mGboardOrganizingHint, MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT));
         card.addView(ui.divider());
 
         // 独立内核 DID 导入行
@@ -660,6 +598,9 @@ public class ConfigActivity extends Activity {
         else if (MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR.equals(key)) mGboardRelayHyperBar = v;
         else if (MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS.equals(key)) mGboardRelaySpaceLongPress = v;
         else if (MainHook.KEY_GBOARD_VOICE_AUTO_RETURN.equals(key)) mGboardRelayAutoReturn = v;
+        else if (MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT.equals(key)) mGboardDirectCommit = v;
+        else if (MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT.equals(key)) mGboardOrganizingHint = v;
+        else if (MainHook.KEY_GBOARD_VOICE_IN_PROCESS.equals(key)) mGboardInProcess = v;
     }
 
     private void renderPrivacyPresetBar() {
@@ -1154,6 +1095,9 @@ public class ConfigActivity extends Activity {
         mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(sp.getInt(
                 MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
         mGboardRelayAutoReturn = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true);
+        mGboardDirectCommit = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, true);
+        mGboardOrganizingHint = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT, true);
+        mGboardInProcess = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_IN_PROCESS, false);
         mSamiDid = sp.getString(MainHook.KEY_SAMI_DEVICE_ID, "");
         mSamiIid = sp.getString(MainHook.KEY_SAMI_INSTALL_ID, "");
         mSamiXttToken = sp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
@@ -1186,6 +1130,9 @@ public class ConfigActivity extends Activity {
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, mGboardRelaySpaceLongPress)
                 .putInt(MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, mGboardRelaySpaceHoldMs)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, mGboardRelayAutoReturn)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, mGboardDirectCommit)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT, mGboardOrganizingHint)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_IN_PROCESS, mGboardInProcess)
                 .putString(MainHook.KEY_SAMI_DEVICE_ID, mSamiDid != null ? mSamiDid : "")
                 .putString(MainHook.KEY_SAMI_INSTALL_ID, mSamiIid != null ? mSamiIid : "")
                 .putString(MainHook.KEY_SAMI_X_TT_TOKEN, mSamiXttToken != null ? mSamiXttToken : "")

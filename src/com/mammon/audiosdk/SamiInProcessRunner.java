@@ -51,6 +51,7 @@ public final class SamiInProcessRunner {
             "libttboringssl.so",
             "libiesapplogger.so",
             "libsscronet.so",
+            "libquick.so",
             "libaudioeffect.so"
     };
 
@@ -88,6 +89,14 @@ public final class SamiInProcessRunner {
             // 直接 loadLibrary("audioeffect") 让动态链接器按 DT_NEEDED 自动解析其余 5 个 .so，
             // 避免主动调用 libsscronet.so / libiesapplogger.so 的 JNI_OnLoad。
             System.loadLibrary("audioeffect");
+            // QUIC 引擎（TTNet）进程内自起：libquick.so 的 JNI_OnLoad 需要
+            // com.bytedance.vmsdk.log.VLog / monitor.VmSdkMonitor（随包 classes2.dex 提供）。
+            try {
+                System.loadLibrary("quick");
+            } catch (Throwable t) {
+                sLastLoadError = "loadLibrary(quick) failed: " + t.getMessage();
+                return false;
+            }
             sLibsLoaded = true;
             sLastLoadError = "";
             return true;
@@ -297,10 +306,11 @@ public final class SamiInProcessRunner {
         }
 
         int[] retArr = new int[]{-1};
+        // 注意：TTNetDynamicInit 不可调用 —— SDK 传输全走 TTNet engine（inject 模式），
+        // 本进程无宿主 TTNetEngine Java 实例，调用会触发 initEngine 空指针 SIGSEGV
+        // （tombstone_12/15/17 三份实证）。进程内直跑需完整 TTNetEngine 移植（未完成）。
         // 引擎连接池初始化（镜像官方 e6.b：InitConnectPool + AddConnectPoolClient；
         // 缺失时 createHandle 报 185002 SAMI_CREATE_CLIENT_INIT_ERROR）。
-        // 注意：不再调用 TTNetDynamicInit —— SDK 固定 inject 模式且 Gboard 进程无宿主
-        // TTNet engine，调用会导致 initEngine 空指针 SIGSEGV（tombstone_12/15 实证）。
         SAMICoreConnectPoolSetting poolSetting = new SAMICoreConnectPoolSetting();
         poolSetting.retryCnt = 5;
         poolSetting.retryIntervalTime = 500;

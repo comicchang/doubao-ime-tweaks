@@ -93,6 +93,9 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     /** Gboard ↔ 豆包语音桥接：总开关默认关闭，零意外副作用。 */
     public static final String KEY_GBOARD_VOICE_RELAY_ENABLE = "gboard_voice_relay_enable";
+    public static final String KEY_GBOARD_VOICE_IN_PROCESS = "gboard_voice_in_process";
+    public static final String KEY_GBOARD_VOICE_DIRECT_COMMIT = "gboard_voice_direct_commit";
+    public static final String KEY_GBOARD_VOICE_ORGANIZING_HINT = "gboard_voice_organizing_hint";
     public static final String KEY_GBOARD_VOICE_INTERCEPT_MIC = "gboard_voice_intercept_mic";
     public static final String KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR = "gboard_voice_intercept_hyper_bar";
     public static final String KEY_GBOARD_VOICE_SPACE_LONGPRESS = "gboard_voice_space_longpress";

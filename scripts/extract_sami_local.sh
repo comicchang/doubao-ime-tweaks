@@ -13,6 +13,7 @@ LIBS=(
   libttboringssl.so
   libiesapplogger.so
   libsscronet.so
+  libquick.so
   libaudioeffect.so
 )
 
@@ -27,6 +28,12 @@ for lib in "${LIBS[@]}"; do
   echo "Extracting lib/arm64-v8a/$lib ..."
   unzip -o -j "$APK" "lib/arm64-v8a/$lib" -d "$DEST" >/dev/null
 done
+
+# classes3.dex：提供 com.bytedance.vmsdk.log.VLog / monitor.VmSdkMonitor（libquick JNI_OnLoad 依赖
+# 的 FindClass 类），随包作为 classes2.dex 注入，供进程内自起 TTNet QUIC 引擎。
+echo "Extracting classes3.dex (vmsdk VLog/VmSdkMonitor) ..."
+unzip -o -j "$APK" "classes3.dex" -d "$DEST" >/dev/null
+mv -f "$DEST/classes3.dex" "$DEST/vmsdk_classes3.dex"
 
 ls -lh "$DEST"
 echo "完成：现在运行 ./build.sh 将自动把 6 个独立 SAMICore 原生库打进你的本地 APK。"

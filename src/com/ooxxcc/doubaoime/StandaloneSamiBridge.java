@@ -200,6 +200,14 @@ public final class StandaloneSamiBridge {
                     return arm64v8a.getAbsolutePath();
                 }
             }
+            // 系统提取目录缺失（streamed reinstall 可能不重建 lib/arm64）：
+            // 直接从模块 APK 解压全套 so 到宿主应用私有目录，绕开安装时序。
+            if (ctx != null) {
+                File self = new File(ctx.getDir("app_standalone_sami", 0), "lib/arm64-v8a");
+                if (extractLibsFromApk(new File(moduleApkPath), self)) {
+                    return self.getAbsolutePath();
+                }
+            }
         }
         if (ctx != null) {
             try {
@@ -212,5 +220,46 @@ public final class StandaloneSamiBridge {
             }
         }
         return null;
+    }
+
+    /** 从模块 APK 内 lib/arm64-v8a/ 解压全套 SAMICore 原生库到宿主应用私有目录（幂等）。 */
+    private static boolean extractLibsFromApk(File apk, File dest) {
+        try {
+            if (!apk.isFile()) return false;
+            if (new File(dest, "libaudioeffect.so").isFile()
+                    && new File(dest, "libquick.so").isFile()
+                    && new File(dest, "libsscronet.so").isFile()) {
+                return true;
+            }
+            if (dest.getParentFile() != null) {
+                dest.getParentFile().mkdirs();
+            }
+            java.util.zip.ZipFile zf = new java.util.zip.ZipFile(apk);
+            try {
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+                while (en.hasMoreElements()) {
+                    java.util.zip.ZipEntry e = en.nextElement();
+                    String n = e.getName();
+                    if (n.startsWith("lib/arm64-v8a/") && n.endsWith(".so") && !e.isDirectory()) {
+                        File out = new File(dest, n.substring(n.lastIndexOf('/') + 1));
+                        try (java.io.InputStream in = zf.getInputStream(e);
+                             java.io.FileOutputStream fos = new java.io.FileOutputStream(out)) {
+                            byte[] buf = new byte[65536];
+                            int len;
+                            while ((len = in.read(buf)) > 0) {
+                                fos.write(buf, 0, len);
+                            }
+                        }
+                    }
+                }
+            } finally {
+                zf.close();
+            }
+            return new File(dest, "libaudioeffect.so").isFile()
+                    && new File(dest, "libquick.so").isFile()
+                    && new File(dest, "libsscronet.so").isFile();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 }

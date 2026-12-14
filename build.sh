@@ -46,11 +46,13 @@ echo "== aapt2 compile + link"
 
 echo "== inject classes.dex"
 SAMI_LIBS_DIR="$ROOT/local_sami_libs/arm64-v8a"
+SECOND=""
+[ -f "$ROOT/local_sami_libs/vmsdk_classes3.dex" ] && SECOND="--second-dex $ROOT/local_sami_libs/vmsdk_classes3.dex"
 if [ -f "$SAMI_LIBS_DIR/libaudioeffect.so" ]; then
   echo "== bundling local standalone SAMICore native libs from $SAMI_LIBS_DIR"
-  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" --libs-dir "$SAMI_LIBS_DIR"
+  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" --libs-dir "$SAMI_LIBS_DIR" $SECOND
 else
-  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex"
+  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" $SECOND
 fi
 
 echo "== zipalign + sign"

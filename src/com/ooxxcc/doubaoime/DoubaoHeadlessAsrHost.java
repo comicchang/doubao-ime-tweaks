@@ -655,7 +655,11 @@ public final class DoubaoHeadlessAsrHost {
                     noRewrite = obj.optBoolean("no_rewrite", false);
                 }
             } catch (Throwable t) {
-                MainHook.logTrace(TAG + " parse organize json err: " + t.getMessage());
+                // ["DONE"] 等数组形态 = 流结束哨兵：保留 event、空 content
+                String trimmed = dataJson.trim();
+                if (!trimmed.startsWith("[")) {
+                    MainHook.logTrace(TAG + " parse organize json err: " + t.getMessage());
+                }
             }
         }
         if ("scene.completed".equals(event) || "scene.error".equals(event) || "abort".equals(event)

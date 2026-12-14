@@ -60,6 +60,11 @@ public final class GboardVoiceRelayHook {
     private static volatile String sSamiDid = "";
     private static volatile String sSamiIid = "";
     private static volatile String sSamiXttToken = "";
+    private static volatile boolean sDirectCommit = true;
+    private static volatile boolean sOrganizingHint = true;
+    private static volatile boolean sInProcess = false;
+    private static volatile Object sImeService;
+    private static volatile int sLastCommittedLen;
     private static volatile Context sAppContext;
     private static volatile ClassLoader sClassLoader;
     private static volatile String sModuleApkPath;
@@ -111,7 +116,36 @@ public final class GboardVoiceRelayHook {
         }
     }
 
+    /** Gboard 进程内活跃 InputMethodService 实例（直上屏 commit 的通用宿主句柄）。 */
+    private static void hookImeService(ClassLoader cl) {
+        XC_MethodHook recorder = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                sImeService = param.thisObject;
+            }
+        };
+        try {
+            XposedHelpers.findAndHookMethod(
+                    android.inputmethodservice.InputMethodService.class,
+                    "onCreate",
+                    recorder);
+        } catch (Throwable t) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " hookImeService(onCreate) err: " + t);
+        }
+        try {
+            XposedHelpers.findAndHookMethod(
+                    android.inputmethodservice.InputMethodService.class,
+                    "onStartInput",
+                    android.view.inputmethod.EditorInfo.class,
+                    boolean.class,
+                    recorder);
+        } catch (Throwable t) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " hookImeService(onStartInput) err: " + t);
+        }
+    }
+
     private static void installFacilitatorHook(ClassLoader cl) {
+        hookImeService(cl);
         GboardVoiceBinding binding = resolveBinding(cl);
         if (binding == null) {
             XposedBridge.log(MainHook.TAG + ": " + TAG + " SpeechRecognitionFacilitator signature mismatch; hook skipped");
@@ -187,6 +221,9 @@ public final class GboardVoiceRelayHook {
             sSamiDid = xsp.getString(MainHook.KEY_SAMI_DEVICE_ID, "");
             sSamiIid = xsp.getString(MainHook.KEY_SAMI_INSTALL_ID, "");
             sSamiXttToken = xsp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
+            sDirectCommit = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, true);
+            sOrganizingHint = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT, true);
+            sInProcess = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_IN_PROCESS, false);
             if (sSamiDid == null || sSamiDid.isEmpty() || sSamiIid == null || sSamiIid.isEmpty()) {
                 loadSamiFromFile();
             }
@@ -318,6 +355,7 @@ public final class GboardVoiceRelayHook {
     }
 
     private static Object createRecognizerProxy(ClassLoader cl, final GboardVoiceBinding binding) {
+        sLastCommittedLen = 0;
         final ActiveSession session = new ActiveSession(sSessionSeq.incrementAndGet(), binding);
         InvocationHandler handler = (proxy, method, args) -> {
             String name = method.getName();
@@ -419,7 +457,8 @@ public final class GboardVoiceRelayHook {
 
         private void startEngine() {
             if (!running) return;
-            if (StandaloneSamiBridge.ensureReady(sAppContext, sClassLoader, sModuleApkPath)) {
+            // 进程内引擎默认关闭（TTNet engine 移植未完成，开启会崩）；跨进程豆包 headless 模式稳定可用。
+            if (sInProcess && StandaloneSamiBridge.ensureReady(sAppContext, sClassLoader, sModuleApkPath)) {
                 String did = resolveSamiDid();
                 String iid = (sSamiIid != null && !sSamiIid.isEmpty()) ? sSamiIid : did;
                 int ret = StandaloneSamiBridge.startSession(
@@ -778,20 +817,34 @@ public final class GboardVoiceRelayHook {
             if (!running) return;
             HeadlessAsrProtocol.TextStreamTracker.Emission em = tracker.onDoubaoText(text, isFinish);
             if (em == null) return;
-            emitToGboard(em);
+            emitToGboard(em, false);
         }
 
         void onDoubaoOrganize(String event, String content, boolean noRewrite) {
             if (!running) return;
             HeadlessAsrProtocol.TextStreamTracker.Emission em =
                     tracker.onOrganizeEvent(event, content, noRewrite);
-            if (em == null) return;
-            emitToGboard(em);
+            if (em == null) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " organize event=" + event
+                        + " len=" + (content == null ? -1 : content.length()) + " -> no emission");
+                return;
+            }
+            if (!em.isFinal && sOrganizingHint) {
+                em = new HeadlessAsrProtocol.TextStreamTracker.Emission("整理中… " + em.text, false);
+            }
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " organize event=" + event
+                    + " displayLen=" + em.text.length());
+            emitToGboard(em, true);
         }
 
-        private void emitToGboard(HeadlessAsrProtocol.TextStreamTracker.Emission em) {
+        private void emitToGboard(HeadlessAsrProtocol.TextStreamTracker.Emission em, boolean replaceLast) {
             Object kmq = kmqCallback;
             if (kmq == null || em == null || em.text == null || em.text.isEmpty()) return;
+            if (sDirectCommit) {
+                // 直上屏模式：文本只进输入框，不再发 Gboard 候选（final 由 Gboard 原生自动上屏会造成两遍）
+                commitToEditor(em.text, replaceLast);
+                return;
+            }
             if (!recognizingNotified) {
                 recognizingNotified = true;
                 invokeNoArg(kmq, binding.cbOnRecognizing);
@@ -799,6 +852,36 @@ public final class GboardVoiceRelayHook {
             Object proto = binding.buildTranscription(em.text, em.isFinal);
             if (proto != null) {
                 invokeObjArg(kmq, binding.cbOnTranscription, proto);
+            }
+        }
+
+        /** 直上屏：把识别/整理文本提交到当前输入框；replaceLast 时先删除最近一次已提交的文本段。 */
+        private void commitToEditor(String text, boolean replaceLast) {
+            if (text == null || text.isEmpty()) return;
+            try {
+                Object ims = sImeService;
+                Object ic = null;
+                if (ims != null) {
+                    java.lang.reflect.Method gci = ims.getClass().getMethod("getCurrentInputConnection");
+                    ic = gci.invoke(ims);
+                }
+                if (ic == null) {
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " commitToEditor: no active input connection (ims=" + (ims != null) + ")");
+                    return;
+                }
+                if (replaceLast && sLastCommittedLen > 0) {
+                    try {
+                        java.lang.reflect.Method del = ic.getClass().getMethod(
+                                "deleteSurroundingText", int.class, int.class);
+                        del.invoke(ic, sLastCommittedLen, 0);
+                    } catch (Throwable ignored) {
+                    }
+                }
+                java.lang.reflect.Method cm = ic.getClass().getMethod("commitText", CharSequence.class, int.class);
+                cm.invoke(ic, text, 1);
+                sLastCommittedLen = text.length();
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " commitToEditor err: " + t);
             }
         }
 
@@ -879,7 +962,7 @@ public final class GboardVoiceRelayHook {
             // 若已经出过字，先把尾字落盘再结束，不要白白报错清掉
             HeadlessAsrProtocol.TextStreamTracker.Emission tail = tracker.flushPendingAsFinal();
             if (tail != null) {
-                emitToGboard(tail);
+                emitToGboard(tail, true);
             }
             if (tracker.hasEmittedAny()) {
                 finishNormally();
@@ -903,7 +986,7 @@ public final class GboardVoiceRelayHook {
 
             HeadlessAsrProtocol.TextStreamTracker.Emission tail = tracker.flushPendingAsFinal();
             if (tail != null) {
-                emitToGboard(tail);
+                emitToGboard(tail, true);
             }
             Object kmq = kmqCallback;
             invokeNoArg(kmq, binding.cbOnStopListening);
