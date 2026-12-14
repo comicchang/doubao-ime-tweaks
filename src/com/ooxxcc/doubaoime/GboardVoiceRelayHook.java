@@ -2,6 +2,7 @@ package com.ooxxcc.doubaoime;
 
 import android.app.Application;
 import android.content.ComponentName;
+import android.content.ContentProviderClient;
 import android.content.Context;
 import android.content.Intent;
 import android.media.AudioFormat;
@@ -308,6 +309,7 @@ public final class GboardVoiceRelayHook {
         volatile boolean hostStarted = false;
         volatile boolean recognizingNotified = false;
         volatile boolean finishedNotified = false;
+        volatile ContentProviderClient providerClient;
 
         Thread audioThread;
         Runnable bindTimeoutTask;
@@ -340,17 +342,80 @@ public final class GboardVoiceRelayHook {
             invokeNoArg(kmq, binding.cbOnStartSuccess);
             invokeNoArg(kmq, binding.cbOnListening);
 
-            // 立刻启动前台 AudioRecord 采集 PCM，避免等待豆包绑定期间吞掉前几个字
+            // 立刻启动前台 AudioRecord 采集 PCM，避免等待豆包解冻/建连期间吞掉前几个字
             startAudioCapture();
 
-            // 复用已有豆包通道或静默广播唤醒豆包主进程
-            Messenger host = sHostMessenger;
-            if (host != null && sendStartToHost(host)) {
+            // 在 IPC 线程通过 ContentProviderClient 同步解冻并握手豆包主进程（免受 HyperOS Greezer 广播拦截，
+            // 且会话期间保持 ContentProviderClient 存活，防止录音中途豆包被重新冻结）
+            scheduleBindTimeout();
+            sIpcHandler.post(this::connectViaProvider);
+        }
+
+        private void connectViaProvider() {
+            if (!running) return;
+            Context ctx = sAppContext;
+            if (ctx == null) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " provider connect skip: appContext null");
+                failAndClose(binding.errNetworkEnum);
+                return;
+            }
+            ContentProviderClient client = null;
+            try {
+                client = ctx.getContentResolver()
+                        .acquireUnstableContentProviderClient(HeadlessAsrProtocol.DOUBAO_PROVIDER_AUTHORITY);
+                if (client == null) {
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " acquireProvider returned null, fallback broadcast");
+                    requestDoubaoBind(sessionId);
+                    return;
+                }
+                if (!running) {
+                    closeProviderQuietly(client);
+                    return;
+                }
+                Bundle req = new Bundle();
+                req.putInt(HeadlessAsrProtocol.EXTRA_SESSION_ID, sessionId);
+                Bundle reply = client.call(
+                        HeadlessAsrProtocol.PROVIDER_METHOD_BIND,
+                        String.valueOf(sessionId),
+                        req);
+                Messenger host = (reply != null)
+                        ? reply.getParcelable(HeadlessAsrProtocol.EXTRA_HOST_MESSENGER)
+                        : null;
+                if (host == null) {
+                    closeProviderQuietly(client);
+                    XposedBridge.log(MainHook.TAG + ": " + TAG
+                            + " provider call returned no host messenger, fallback broadcast");
+                    requestDoubaoBind(sessionId);
+                    return;
+                }
+                if (!running) {
+                    closeProviderQuietly(client);
+                    return;
+                }
+                this.providerClient = client;
+                sHostMessenger = host;
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " provider bound Doubao host session=" + sessionId);
                 onHostBound(host);
-            } else {
-                sHostMessenger = null;
-                requestDoubaoBind(sessionId);
-                scheduleBindTimeout();
+            } catch (Throwable t) {
+                closeProviderQuietly(client);
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " provider connect err: " + t);
+                if (running) {
+                    requestDoubaoBind(sessionId);
+                }
+            }
+        }
+
+        private void releaseProviderClient() {
+            ContentProviderClient c = this.providerClient;
+            this.providerClient = null;
+            closeProviderQuietly(c);
+        }
+
+        private static void closeProviderQuietly(ContentProviderClient c) {
+            if (c == null) return;
+            try {
+                c.close();
+            } catch (Throwable ignored) {
             }
         }
 
@@ -613,6 +678,7 @@ public final class GboardVoiceRelayHook {
             cancelBindTimeout();
             cancelStopGraceTimeout();
             interruptAudioThread();
+            releaseProviderClient();
 
             HeadlessAsrProtocol.TextStreamTracker.Emission tail = tracker.flushPendingAsFinal();
             if (tail != null) {
@@ -634,6 +700,7 @@ public final class GboardVoiceRelayHook {
             cancelBindTimeout();
             cancelStopGraceTimeout();
             interruptAudioThread();
+            releaseProviderClient();
             Object kmq = kmqCallback;
             if (errEnum != null && binding.cbOnError != null) {
                 invokeObjArg(kmq, binding.cbOnError, errEnum);
@@ -654,6 +721,7 @@ public final class GboardVoiceRelayHook {
             cancelBindTimeout();
             cancelStopGraceTimeout();
             interruptAudioThread();
+            releaseProviderClient();
             if (wasRunning && hostStarted) {
                 sendSimpleToHost(sHostMessenger, HeadlessAsrProtocol.MSG_CANCEL);
             }

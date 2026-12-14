@@ -10,10 +10,15 @@ package com.ooxxcc.doubaoime;
 public final class HeadlessAsrProtocol {
 
     public static final String ACTION_HEADLESS_ASR_BIND = "com.ooxxcc.doubaoime.ACTION_HEADLESS_ASR_BIND";
-    /** 豆包主进程中已导出且无需自定义权限的静态 Receiver，可零 UI 唤醒冷杀后的豆包主进程。 */
+    /** 豆包主进程已导出且免额外权限的 ContentProvider：同步 Binder 唤醒并解冻 HyperOS Greezer，会话期间持引用防中途冻结。 */
+    public static final String DOUBAO_PROVIDER_AUTHORITY = "com.bytedance.android.doubaoime.SecShareProviderAuthority";
+    public static final String DOUBAO_PROVIDER_CLASS = "com.ss.android.account.share.data.write.provider.SecShareDataProvider";
+    public static final String PROVIDER_METHOD_BIND = "com.ooxxcc.doubaoime.BIND_HEADLESS_ASR";
+    /** 兜底静态 Receiver（仅作次选兼容）。 */
     public static final String DOUBAO_WAKE_RECEIVER = "com.xiaomi.push.service.receivers.MIPushMessageHandler";
 
     public static final String EXTRA_CLIENT_MESSENGER = "client_messenger";
+    public static final String EXTRA_HOST_MESSENGER = "host_messenger";
     public static final String EXTRA_SESSION_ID = "session_id";
     public static final String EXTRA_PCM_BYTES = "pcm_bytes";
     public static final String EXTRA_PCM_LEN = "pcm_len";

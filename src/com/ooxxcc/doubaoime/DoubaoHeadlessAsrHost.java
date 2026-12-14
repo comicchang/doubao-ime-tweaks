@@ -1,9 +1,11 @@
 package com.ooxxcc.doubaoime;
 
 import android.content.BroadcastReceiver;
+import android.content.ContentProvider;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -19,6 +21,8 @@ import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -53,6 +57,7 @@ public final class DoubaoHeadlessAsrHost {
     private static volatile Handler sWorkerHandler;
     private static volatile Messenger sHostMessenger;
     private static volatile boolean sDynamicReceiverRegistered = false;
+    private static final CountDownLatch sAppReadyLatch = new CountDownLatch(1);
 
     /** 用于在 SdkImpl.e(null, startInfo) 构造会话载体 (b6.b) 时注入我们的 IAsr.a 动态代理。 */
     private static final ThreadLocal<Object> sPendingCallback = new ThreadLocal<>();
@@ -71,11 +76,81 @@ public final class DoubaoHeadlessAsrHost {
     public static void installHooks(ClassLoader cl) {
         sClassLoader = cl;
         ensureWorker();
+        hookBindProvider();
         hookWakeReceiver(cl);
     }
 
-    /** 在 Application.onCreate 之后可注册动态接收器作双保险（进程已存活时也可接收）。 */
+    /**
+     * 通过豆包主进程已导出的 {@code SecShareDataProvider.call} 提供同步 Binder 握手入口：
+     * 1. ContentResolver/ContentProviderClient 调用会自动穿透并解冻 HyperOS Greezer 后台冻结，
+     *    若豆包进程被杀也能零 UI 同步拉起；
+     * 2. Gboard 在单次录音期间持有 ContentProviderClient，系统自动提升豆包进程优先级防止说到一半被冻住；
+     * 3. 仅放行 Gboard / 自身 / root+shell（用于本地诊断），拒绝无关第三方应用调用。
+     */
+    private static void hookBindProvider() {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    ContentProvider.class,
+                    "call",
+                    String.class,
+                    String.class,
+                    Bundle.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (param.thisObject == null) return;
+                            if (!HeadlessAsrProtocol.DOUBAO_PROVIDER_CLASS.equals(
+                                    param.thisObject.getClass().getName())) {
+                                return;
+                            }
+                            Object methodObj = param.args[0];
+                            if (!HeadlessAsrProtocol.PROVIDER_METHOD_BIND.equals(methodObj)) {
+                                return;
+                            }
+                            ContentProvider provider = (ContentProvider) param.thisObject;
+                            String callingPkg = null;
+                            try {
+                                callingPkg = provider.getCallingPackage();
+                            } catch (Throwable ignored) {
+                            }
+                            int callingUid = Binder.getCallingUid();
+                            boolean allowed = MainHook.GBOARD_PKG.equals(callingPkg)
+                                    || MainHook.TARGET_PKG.equals(callingPkg)
+                                    || callingUid == 0
+                                    || callingUid == 2000;
+                            if (!allowed) {
+                                MainHook.logTrace(TAG + " provider bind rejected caller=" + callingPkg
+                                        + " uid=" + callingUid);
+                                param.setResult(null);
+                                return;
+                            }
+                            ensureWorker();
+                            Bundle reply = new Bundle();
+                            reply.putParcelable(HeadlessAsrProtocol.EXTRA_HOST_MESSENGER, sHostMessenger);
+                            reply.putInt(HeadlessAsrProtocol.EXTRA_SESSION_ID, parseIntSafe(param.args[1]));
+                            param.setResult(reply);
+                            MainHook.logTrace(TAG + " provider bound caller=" + callingPkg
+                                    + " session=" + param.args[1]);
+                        }
+                    });
+            MainHook.logTrace(TAG + " bind provider hooked: " + HeadlessAsrProtocol.DOUBAO_PROVIDER_AUTHORITY);
+        } catch (Throwable t) {
+            MainHook.logTrace(TAG + " hookBindProvider err: " + t);
+        }
+    }
+
+    private static int parseIntSafe(Object arg) {
+        if (!(arg instanceof String)) return 0;
+        try {
+            return Integer.parseInt((String) arg);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    /** 在 Application.onCreate 之后释放冷启门闩并注册动态接收器。 */
     public static void registerDynamicReceiver(Context ctx) {
+        sAppReadyLatch.countDown();
         if (ctx == null || sDynamicReceiverRegistered) return;
         sDynamicReceiverRegistered = true;
         try {
@@ -187,6 +262,8 @@ public final class DoubaoHeadlessAsrHost {
         sActiveClient = client;
 
         try {
+            // 冷启通过 ContentProvider 拉起时，等待 Application.onCreate 完成再初始化 IAsr/SAMICore
+            sAppReadyLatch.await(1500L, TimeUnit.MILLISECONDS);
             ClassLoader cl = sClassLoader;
             if (cl == null) {
                 sendError(client, sessionId, "CLASSLOADER_NULL", -1);
