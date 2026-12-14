@@ -94,7 +94,10 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public static final String KEY_GBOARD_VOICE_RELAY_ENABLE = "gboard_voice_relay_enable";
     public static final String KEY_GBOARD_VOICE_INTERCEPT_MIC = "gboard_voice_intercept_mic";
     public static final String KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR = "gboard_voice_intercept_hyper_bar";
+    public static final String KEY_GBOARD_VOICE_SPACE_LONGPRESS = "gboard_voice_space_longpress";
+    public static final String KEY_GBOARD_VOICE_SPACE_HOLD_MS = "gboard_voice_space_hold_ms";
     public static final String KEY_GBOARD_VOICE_AUTO_RETURN = "gboard_voice_auto_return";
+    public static final String ACTION_VOICE_RELAY_ARM = "com.ooxxcc.doubaoime.ACTION_VOICE_RELAY_ARM";
     private static final String PREF_NAME = "doubao_ime_tweaks_prefs";
     private static final String MODULE_CACHE_VER = "1.4";
 

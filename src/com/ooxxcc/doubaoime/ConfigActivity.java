@@ -72,6 +72,8 @@ public class ConfigActivity extends Activity {
     private boolean mGboardRelayEnable = false;
     private boolean mGboardRelayMic = true;
     private boolean mGboardRelayHyperBar = true;
+    private boolean mGboardRelaySpaceLongPress = true;
+    private int mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.DEFAULT_HOLD_MS;
     private boolean mGboardRelayAutoReturn = true;
 
     // 隐藏配置覆写表（仅存非 __DEFAULT__ 的键）
@@ -374,12 +376,55 @@ public class ConfigActivity extends Activity {
                 "HyperOS 全面屏底栏的语音键同样桥接到豆包，而不是交给 Gboard 原生语音。",
                 mGboardRelayHyperBar, MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR));
         card.addView(ui.divider());
+        card.addView(gboardRelayRow("空", ui.green,
+                "空格原地长按进豆包语音",
+                "在空格键原地按住满阈值轻震切豆包原生语音；按下即左右滑完全保留 Gboard 原生光标移动。",
+                mGboardRelaySpaceLongPress, MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS));
+        card.addView(ui.divider());
+        card.addView(buildSpaceHoldMsRow());
+        card.addView(ui.divider());
         card.addView(gboardRelayRow("回", ui.accent,
                 "语音结束后自动切回 Gboard",
                 "识别文本上屏后静默约 0.9 秒、或语音面板关闭时自动回到 Gboard；关闭则停留在豆包。",
                 mGboardRelayAutoReturn, MainHook.KEY_GBOARD_VOICE_AUTO_RETURN));
 
         mContentContainer.addView(card);
+    }
+
+    private View buildSpaceHoldMsRow() {
+        final int[] presets = {200, 260, 320, 400};
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(0, ui.dp(10), 0, ui.dp(10));
+
+        TextView title = ui.text("空格长按触发阈值（当前 " + mGboardRelaySpaceHoldMs + "ms）",
+                14, ui.text, true);
+        TextView desc = ui.text("越小越快开麦，越大越不易误触；推荐 260ms，震动后开口不丢首字。",
+                11, ui.muted, false);
+        desc.setPadding(0, ui.dp(2), 0, ui.dp(8));
+        box.addView(title);
+        box.addView(desc);
+
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        for (final int ms : presets) {
+            boolean active = (mGboardRelaySpaceHoldMs == ms);
+            TextView chip = ui.pill(ms + "ms",
+                    active ? ui.accentSoft : ui.surface,
+                    active ? ui.accent : ui.muted);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.rightMargin = ui.dp(8);
+            chip.setLayoutParams(lp);
+            chip.setOnClickListener(v -> {
+                mGboardRelaySpaceHoldMs = ms;
+                persistAndPush();
+                renderCurrentPage();
+            });
+            chips.addView(chip);
+        }
+        box.addView(chips);
+        return box;
     }
 
     private View gboardRelayRow(String badge, int color, String title, String desc,
@@ -397,6 +442,7 @@ public class ConfigActivity extends Activity {
         if (MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE.equals(key)) mGboardRelayEnable = v;
         else if (MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC.equals(key)) mGboardRelayMic = v;
         else if (MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR.equals(key)) mGboardRelayHyperBar = v;
+        else if (MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS.equals(key)) mGboardRelaySpaceLongPress = v;
         else if (MainHook.KEY_GBOARD_VOICE_AUTO_RETURN.equals(key)) mGboardRelayAutoReturn = v;
     }
 
@@ -840,6 +886,9 @@ public class ConfigActivity extends Activity {
         mGboardRelayEnable = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
         mGboardRelayMic = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
         mGboardRelayHyperBar = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
+        mGboardRelaySpaceLongPress = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, true);
+        mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(sp.getInt(
+                MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
         mGboardRelayAutoReturn = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true);
         importOverridesJson(sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
     }
@@ -866,6 +915,8 @@ public class ConfigActivity extends Activity {
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, mGboardRelayEnable)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, mGboardRelayMic)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, mGboardRelayHyperBar)
+                .putBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, mGboardRelaySpaceLongPress)
+                .putInt(MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, mGboardRelaySpaceHoldMs)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, mGboardRelayAutoReturn)
                 .putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson())
                 .commit();

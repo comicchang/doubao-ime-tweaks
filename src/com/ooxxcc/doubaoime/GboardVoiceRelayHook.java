@@ -6,8 +6,13 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.inputmethodservice.InputMethodService;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
+import android.view.HapticFeedbackConstants;
+import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
@@ -20,34 +25,33 @@ import java.util.List;
 import java.util.Locale;
 
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
  * Gboard 侧语音桥接拦截器（作用域：com.google.android.inputmethod.latin）。
  *
- * <p>在日常使用 Gboard 打字时，一旦用户点击 Gboard 原生麦克风或 HyperOS 底部栏语音键，
- * 拦截 Gboard 原生语音行为，先向 {@link ConfigProvider} 写入一次性回程 IME ID，
- * 再切换到豆包输入法，由 {@link DoubaoVoiceRelayController} 自动开启豆包语音并在结束后切回。
+ * <p>统一接管三条语音入口，均切到豆包输入法并拉起豆包原生语音界面：
+ * <ol>
+ *   <li>Gboard 顶部建议栏/工具栏麦克风键（触摸分发层命中 SoftKeyView，0ms 判定，无长按等待）；</li>
+ *   <li>HyperOS 底部栏语音键（Hook {@code MiuiVoiceInputListener#onClick} 与 {@code voiceInput}，0ms 触发）；</li>
+ *   <li>空格键原地长按（{@link SpacebarVoiceGesture}：静止满阈值轻震切豆包；按下即横滑 > 12dp 锁死光标模式，
+ *       100% 保留 Gboard 原生空格左右滑移光标）。</li>
+ * </ol>
  *
- * <p>设计要点：
- * <ul>
- *   <li>总开关 {@link MainHook#KEY_GBOARD_VOICE_RELAY_ENABLE} 默认关闭，关闭时零拦截、零副作用；</li>
- *   <li>IME ID 全部运行期经 {@link InputMethodManager#getEnabledInputMethodList()} 解析，零硬编码服务类名；</li>
- *   <li>豆包未启用或 Provider 不可达时直接放行 Gboard 原生行为，绝不吞掉用户操作；</li>
- *   <li>所有拦截入口共享 500ms 防抖，避免广播与点击重复触发。</li>
- * </ul>
+ * <p>跨进程通道：配置读取优先走 {@link XSharedPreferences}（彻底绕开 Android 11+ 包可见性
+ * 导致的 {@code Unknown authority}）；向豆包交接回程 IME ID 改为显式前台广播
+ * {@link MainHook#ACTION_VOICE_RELAY_ARM}（0ms + 220ms 双发防冷启动丢包，由豆包按 token 去重）。
  */
 public final class GboardVoiceRelayHook {
 
     private static final String TAG = "GboardVoiceRelay";
 
-    /** 桥接动作最小间隔，防止广播/点击/Intent 多入口重复触发。 */
     private static final long BRIDGE_DEBOUNCE_MS = 500L;
-
+    private static final long COLD_START_REPLAY_DELAY_MS = 220L;
     private static final String MIUI_BOTTOM_MANAGER = "com.miui.inputmethod.InputMethodBottomManager";
 
-    /** Gboard 语音相关 IME ID 特征（小写匹配）。 */
     private static final String[] VOICE_IME_MARKERS = {
             "com.google.android.tts",
             "com.google.android.googlequicksearchbox",
@@ -56,7 +60,6 @@ public final class GboardVoiceRelayHook {
             "voicesearch"
     };
 
-    /** Gboard 语音搜索 Intent action 白名单。 */
     private static final String[] VOICE_INTENT_ACTIONS = {
             "android.speech.action.RECOGNIZE_SPEECH",
             "android.speech.action.WEB_SEARCH",
@@ -66,24 +69,42 @@ public final class GboardVoiceRelayHook {
 
     /** 语音/麦克风控件特征（小写匹配，避免 "economic" 之类的 "mic" 误命中）。 */
     private static final String[] VOICE_VIEW_MARKERS = {
-            "语音", "麦克风", "voice", "asr", "microphone", "mic_", "_mic", " mic", "mic "
+            "语音", "麦克风", "voice", "asr", "microphone", "dictation", "speech",
+            "mic_", "_mic", " mic", "mic "
+    };
+
+    /** 空格键明确特征（配合底部居中宽键几何特征，兼容多语言空格文案如"英语"/"拼音"）。 */
+    private static final String[] SPACE_VIEW_MARKERS = {
+            "空格", "space", "key_pos_space"
     };
 
     private static volatile boolean sEnabled = false;
     private static volatile boolean sInterceptMic = true;
     private static volatile boolean sInterceptHyperBar = true;
+    private static volatile boolean sSpaceLongPress = true;
+    private static volatile int sSpaceHoldMs = SpacebarVoiceGesture.DEFAULT_HOLD_MS;
     private static volatile long sConfigRev = Long.MIN_VALUE;
-    private static volatile boolean sConfigErrorLogged = false;
     private static volatile boolean sMissingDoubaoLogged = false;
     private static volatile boolean sMissingGboardIdLogged = false;
 
     private static volatile WeakReference<InputMethodService> sServiceRef = new WeakReference<>(null);
     private static volatile long sLastBridgeMs = 0L;
     private static volatile boolean sBridging = false;
+    private static volatile int sTokenSeq = 0;
 
     private static volatile Field sPluginLoaderField;
     private static volatile boolean sBottomBarVoiceHooked = false;
     private static volatile boolean sConcreteServiceHooked = false;
+
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final SpacebarVoiceGesture SPACE_GESTURE = new SpacebarVoiceGesture();
+    private static Runnable sPendingSpaceHold;
+    private static boolean sSynthesizingCancel = false;
+    private static boolean sPendingMicTap = false;
+    private static float sMicDownX = 0f;
+    private static float sMicDownY = 0f;
+    private static String sMicLabel = null;
+    private static int sTouchDiagCount = 0;
 
     private GboardVoiceRelayHook() {
     }
@@ -92,11 +113,13 @@ public final class GboardVoiceRelayHook {
         try {
             refreshConfig(null);
             hookImeLifecycle();
+            hookDecorTouchDispatch();
             hookSwitchInputMethod();
             hookStartActivity();
             hookViewPerformClick();
             hookHyperBottomBarVoice(cl);
-            MainHook.logTrace(TAG + " hooks installed in Gboard");
+            MainHook.logTrace(TAG + " hooks installed in Gboard (enabled=" + sEnabled
+                    + " spaceHoldMs=" + sSpaceHoldMs + ")");
         } catch (Throwable t) {
             MainHook.logTrace(TAG + " install err: " + t);
         }
@@ -105,6 +128,7 @@ public final class GboardVoiceRelayHook {
     // ------------------------------------------------------------------ config
 
     private static void refreshConfig(Context ctx) {
+        if (refreshFromXsp()) return;
         if (ctx == null) {
             InputMethodService svc = sServiceRef.get();
             if (svc != null) ctx = svc.getApplicationContext();
@@ -120,11 +144,35 @@ public final class GboardVoiceRelayHook {
             sEnabled = b.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
             sInterceptMic = b.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
             sInterceptHyperBar = b.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
-        } catch (Throwable t) {
-            if (!sConfigErrorLogged) {
-                sConfigErrorLogged = true;
-                MainHook.logTrace(TAG + " config pull failed: " + t.getMessage());
-            }
+            sSpaceLongPress = b.getBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, true);
+            sSpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(b.getInt(
+                    MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
+        } catch (Throwable ignored) {
+            // Android 11+ 包可见性拦截 ConfigProvider 时静默忽略，由 XSP 主通道负责同步
+        }
+    }
+
+    private static boolean refreshFromXsp() {
+        try {
+            XSharedPreferences xsp = new XSharedPreferences(
+                    MainHook.MODULE_PKG, ConfigActivity.LOCAL_UI_PREF);
+            xsp.reload();
+            if (!xsp.getFile().canRead()) return false;
+            long rev = xsp.getLong(ConfigProvider.KEY_CONFIG_REV, 0L);
+            if (rev == sConfigRev && rev != 0L) return true;
+            sConfigRev = rev;
+            sEnabled = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
+            sInterceptMic = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
+            sInterceptHyperBar = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
+            sSpaceLongPress = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, true);
+            sSpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(xsp.getInt(
+                    MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
+            MainHook.logTrace(TAG + " xspSync rev=" + rev + " enabled=" + sEnabled
+                    + " mic=" + sInterceptMic + " bar=" + sInterceptHyperBar
+                    + " space=" + sSpaceLongPress + "(" + sSpaceHoldMs + "ms)");
+            return true;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -162,10 +210,6 @@ public final class GboardVoiceRelayHook {
         };
     }
 
-    /**
-     * 宿主若重写 {@code onStartInputView} 且不回调 super，基类 Hook 不会触发；
-     * 因此在拿到具体 IME 服务类后再补一层实例方法 Hook（幂等）。
-     */
     private static void hookConcreteService(Class<?> cls) {
         if (cls == null || cls == InputMethodService.class || sConcreteServiceHooked) return;
         sConcreteServiceHooked = true;
@@ -180,6 +224,245 @@ public final class GboardVoiceRelayHook {
         } catch (Throwable t) {
             MainHook.logTrace(TAG + " hook concrete service err: " + t.getMessage());
         }
+    }
+
+    // ------------------------------------ IME decor touch (top bar mic + spacebar)
+
+    /**
+     * 在 Gboard IME 窗口根 {@code DecorView} 的 {@code dispatchTouchEvent} 拦截两类自定义 SoftKeyView：
+     * <ol>
+     *   <li>顶部建议栏/工具栏麦克风键：抬手时发 {@code ACTION_CANCEL} 阻断 Gboard 原生语音并 0ms 切豆包；</li>
+     *   <li>空格键：使用 {@link SpacebarVoiceGesture} 区分原地静止长按（轻震切豆包）与横滑（原生移光标）。</li>
+     * </ol>
+     */
+    private static void hookDecorTouchDispatch() {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    ViewGroup.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!sEnabled || sSynthesizingCancel) return;
+                            if (!sInterceptMic && !sSpaceLongPress) return;
+                            if (!(param.thisObject instanceof ViewGroup)) return;
+                            View decor = currentImeDecorView();
+                            if (decor == null || param.thisObject != decor) return;
+                            MotionEvent ev = (MotionEvent) param.args[0];
+                            if (ev == null) return;
+                            if (handleImeDecorTouch(decor, ev)) {
+                                param.setResult(Boolean.TRUE);
+                            }
+                        }
+                    });
+        } catch (Throwable t) {
+            MainHook.logTrace(TAG + " hook decor dispatchTouchEvent err: " + t.getMessage());
+        }
+    }
+
+    private static boolean handleImeDecorTouch(View decor, MotionEvent ev) {
+        int action = ev.getActionMasked();
+        float x = ev.getX();
+        float y = ev.getY();
+        float density = decor.getResources().getDisplayMetrics().density;
+        float micSlop = 16f * density;
+        float spaceSlop = 12f * density;
+
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+                cancelSpaceHoldTimer();
+                SPACE_GESTURE.onUpOrCancel();
+                sPendingMicTap = false;
+                sMicLabel = null;
+
+                View leaf = findLeafAt(decor, x, y, 0);
+                if (leaf == null) return false;
+
+                if (sInterceptMic) {
+                    String micHit = findMicLabelUpwards(leaf, decor, density);
+                    if (micHit != null) {
+                        sPendingMicTap = true;
+                        sMicDownX = x;
+                        sMicDownY = y;
+                        sMicLabel = micHit;
+                        if (sTouchDiagCount < 6) {
+                            sTouchDiagCount++;
+                            MainHook.logTrace(TAG + " touchDown hit mic=" + micHit);
+                        }
+                        return false;
+                    }
+                }
+
+                if (sSpaceLongPress && isSpacebarHit(leaf, decor, x, y, density)) {
+                    final long holdMs = sSpaceHoldMs;
+                    SPACE_GESTURE.onDown(x, y, SystemClock.uptimeMillis(), spaceSlop, holdMs);
+                    if (sTouchDiagCount < 6) {
+                        sTouchDiagCount++;
+                        MainHook.logTrace(TAG + " touchDown hit spacebar holdMs=" + holdMs);
+                    }
+                    final WeakReference<View> decorRef = new WeakReference<>(decor);
+                    final float downX = x;
+                    final float downY = y;
+                    sPendingSpaceHold = () -> {
+                        sPendingSpaceHold = null;
+                        if (!SPACE_GESTURE.onHoldTimeout(SystemClock.uptimeMillis())) return;
+                        View d = decorRef.get();
+                        if (d != null) {
+                            d.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                            sendSyntheticCancel(d, downX, downY);
+                        }
+                        bridgeToDoubao("spaceLongPress");
+                    };
+                    MAIN.postDelayed(sPendingSpaceHold, holdMs);
+                }
+                return false;
+
+            case MotionEvent.ACTION_POINTER_DOWN:
+                sPendingMicTap = false;
+                cancelSpaceHoldTimer();
+                SPACE_GESTURE.cancelPending();
+                return false;
+
+            case MotionEvent.ACTION_MOVE:
+                if (sPendingMicTap) {
+                    if (Math.abs(x - sMicDownX) > micSlop || Math.abs(y - sMicDownY) > micSlop) {
+                        sPendingMicTap = false;
+                    }
+                }
+                if (SPACE_GESTURE.state() == SpacebarVoiceGesture.State.TRIGGERED_VOICE) {
+                    return true;
+                }
+                if (SPACE_GESTURE.onMove(x, y)) {
+                    cancelSpaceHoldTimer();
+                }
+                return false;
+
+            case MotionEvent.ACTION_UP:
+                cancelSpaceHoldTimer();
+                if (SPACE_GESTURE.onUpOrCancel()) {
+                    return true;
+                }
+                if (sPendingMicTap) {
+                    String label = sMicLabel;
+                    sPendingMicTap = false;
+                    sMicLabel = null;
+                    if (Math.abs(x - sMicDownX) <= micSlop && Math.abs(y - sMicDownY) <= micSlop) {
+                        sendSyntheticCancel(decor, x, y);
+                        if (bridgeToDoubao("topBarMic:" + label)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+
+            case MotionEvent.ACTION_CANCEL:
+                sPendingMicTap = false;
+                sMicLabel = null;
+                cancelSpaceHoldTimer();
+                SPACE_GESTURE.onUpOrCancel();
+                return false;
+
+            default:
+                return false;
+        }
+    }
+
+    private static void cancelSpaceHoldTimer() {
+        if (sPendingSpaceHold != null) {
+            MAIN.removeCallbacks(sPendingSpaceHold);
+            sPendingSpaceHold = null;
+        }
+    }
+
+    private static void sendSyntheticCancel(View decor, float x, float y) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, x, y, 0);
+        sSynthesizingCancel = true;
+        try {
+            decor.dispatchTouchEvent(cancel);
+        } catch (Throwable ignored) {
+        } finally {
+            sSynthesizingCancel = false;
+            cancel.recycle();
+        }
+    }
+
+    private static View findLeafAt(View v, float winX, float winY, int depth) {
+        if (v == null || depth > 16 || v.getVisibility() != View.VISIBLE || !v.isShown()) {
+            return null;
+        }
+        int[] loc = new int[2];
+        v.getLocationInWindow(loc);
+        int left = loc[0];
+        int top = loc[1];
+        int right = left + v.getWidth();
+        int bottom = top + v.getHeight();
+        if (winX < left || winX > right || winY < top || winY > bottom) {
+            return null;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View hit = findLeafAt(g.getChildAt(i), winX, winY, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return v;
+    }
+
+    /**
+     * 从命中叶节点向上查最多 3 层，识别 Gboard 顶部工具栏/键盘内麦克风按钮（排除超大容器）。
+     */
+    private static String findMicLabelUpwards(View leaf, View decor, float density) {
+        float maxW = 140f * density;
+        float maxH = 110f * density;
+        View cur = leaf;
+        for (int step = 0; step < 4 && cur != null && cur != decor; step++) {
+            if (cur.getWidth() > 0 && cur.getWidth() <= maxW
+                    && cur.getHeight() > 0 && cur.getHeight() <= maxH) {
+                String label = voiceViewLabel(cur);
+                if (label != null) return label;
+            }
+            if (!(cur.getParent() instanceof View)) break;
+            cur = (View) cur.getParent();
+        }
+        return null;
+    }
+
+    /**
+     * 判定命中控件是否为 Gboard 空格键：
+     * 1) 向上最多 3 层，尺寸符合单键范围（高 <= 95dp，宽 >= 高 * 1.8，宽占窗口 24%~75%）；
+     * 2) 明确命中空格文案/资源名，或位于底部行居中区域（兼容 Gboard 多语言把空格文案写成"英语"/"拼音"）。
+     */
+    private static boolean isSpacebarHit(View leaf, View decor, float winX, float winY, float density) {
+        int decorW = decor.getWidth();
+        int decorH = decor.getHeight();
+        if (decorW <= 0 || decorH <= 0) return false;
+        float maxKeyH = 95f * density;
+        View cur = leaf;
+        for (int step = 0; step < 4 && cur != null && cur != decor; step++) {
+            int w = cur.getWidth();
+            int h = cur.getHeight();
+            if (h > 0 && h <= maxKeyH && w >= h * 1.8f
+                    && w >= decorW * 0.24f && w <= decorW * 0.78f) {
+                String desc = str(cur.getContentDescription());
+                String entry = resEntryName(cur);
+                if (matchesAny(desc, SPACE_VIEW_MARKERS) || matchesAny(entry, SPACE_VIEW_MARKERS)) {
+                    return true;
+                }
+                int[] loc = new int[2];
+                cur.getLocationInWindow(loc);
+                float cx = loc[0] + w * 0.5f;
+                float cy = loc[1] + h * 0.5f;
+                // 底部键盘区域居中横条（且不是语音/回车/删除等功能键）
+                if (cx >= decorW * 0.30f && cx <= decorW * 0.70f
+                        && cy >= decorH * 0.72f
+                        && voiceViewLabel(cur) == null) {
+                    return true;
+                }
+            }
+            if (!(cur.getParent() instanceof View)) break;
+            cur = (View) cur.getParent();
+        }
+        return false;
     }
 
     // ------------------------------------------------------- mic entry (IME id)
@@ -207,19 +490,7 @@ public final class GboardVoiceRelayHook {
         try {
             XposedHelpers.findAndHookMethod(
                     InputMethodService.class, "switchInputMethod",
-                    String.class, InputMethodSubtype.class, new XC_MethodHook() {
-                        @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!sEnabled || !sInterceptMic || sBridging) return;
-                            if (param.args == null || param.args.length == 0) return;
-                            if (!(param.args[0] instanceof String)) return;
-                            String target = (String) param.args[0];
-                            if (!isVoiceImeId(target)) return;
-                            if (bridgeToDoubao("switchSubtype:" + target)) {
-                                param.setResult(null);
-                            }
-                        }
-                    });
+                    String.class, InputMethodSubtype.class, cb);
         } catch (Throwable t) {
             MainHook.logTrace(TAG + " hook switchInputMethod(String,Subtype) err: " + t.getMessage());
         }
@@ -276,7 +547,7 @@ public final class GboardVoiceRelayHook {
         return false;
     }
 
-    // ------------------------------------------- mic entry (in-keyboard button)
+    // ------------------------------------------- mic entry (standard View click)
 
     private static void hookViewPerformClick() {
         try {
@@ -299,21 +570,24 @@ public final class GboardVoiceRelayHook {
         }
     }
 
-    /** 控件是否明确是语音/麦克风键；返回可用于日志的标识，非语音键返回 null。 */
     private static String voiceViewLabel(View v) {
         String desc = str(v.getContentDescription());
-        String entry = null;
-        try {
-            int id = v.getId();
-            if (id != View.NO_ID) {
-                entry = v.getResources().getResourceEntryName(id);
-            }
-        } catch (Throwable ignored) {
-        }
+        String entry = resEntryName(v);
         String hit = matchVoiceMarker(desc);
         if (hit == null) hit = matchVoiceMarker(entry);
         if (hit == null) return null;
         return (entry != null) ? entry : hit;
+    }
+
+    private static String resEntryName(View v) {
+        try {
+            int id = v.getId();
+            if (id != View.NO_ID) {
+                return v.getResources().getResourceEntryName(id);
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
     }
 
     private static String matchVoiceMarker(String s) {
@@ -329,27 +603,33 @@ public final class GboardVoiceRelayHook {
         return null;
     }
 
-    /** 仅当控件属于当前 Gboard IME 窗口（非 Gboard 设置页等 Activity）时才允许拦截。 */
-    private static boolean isInImeWindow(View v) {
-        InputMethodService svc = sServiceRef.get();
-        if (svc == null) return false;
-        try {
-            if (svc.getWindow() == null || svc.getWindow().getWindow() == null) return false;
-            View decor = svc.getWindow().getWindow().getDecorView();
-            return decor != null && v.getRootView() == decor;
-        } catch (Throwable ignored) {
-            return false;
+    private static boolean matchesAny(String s, String[] markers) {
+        if (s == null || s.isEmpty()) return false;
+        String lower = s.toLowerCase(Locale.ROOT);
+        for (String m : markers) {
+            if (lower.contains(m)) return true;
         }
+        return false;
+    }
+
+    private static View currentImeDecorView() {
+        InputMethodService svc = sServiceRef.get();
+        if (svc == null) return null;
+        try {
+            if (svc.getWindow() == null || svc.getWindow().getWindow() == null) return null;
+            return svc.getWindow().getWindow().getDecorView();
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean isInImeWindow(View v) {
+        View decor = currentImeDecorView();
+        return decor != null && v.getRootView() == decor;
     }
 
     // -------------------------------------------- HyperOS bottom bar voice key
 
-    /**
-     * 复用 {@link HyperBottomBarController} 相同的 HyperOS 注入路径：
-     * {@code InputMethodServiceInjector.reflectModule} 首次加载 {@code com.miui.phrase} 插件时
-     * 取其 {@code sClassLoader}，再挂载 {@code MiuiVoiceInputListener#onClick} 与
-     * {@code InputMethodBottomManager#voiceInput}，从广播源头阻止原生语音并改为桥接豆包。
-     */
     private static void hookHyperBottomBarVoice(ClassLoader cl) {
         try {
             Class<?> injector = Class.forName(
@@ -363,7 +643,6 @@ public final class GboardVoiceRelayHook {
             XposedBridge.hookMethod(reflectMethod, new XC_MethodHook() {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!sInterceptHyperBar) return;
                     if (param.args == null || param.args.length == 0) return;
                     if (!MIUI_BOTTOM_MANAGER.equals(param.args[0])) return;
                     tryHookBottomBarVoice();
@@ -425,11 +704,6 @@ public final class GboardVoiceRelayHook {
 
     // ------------------------------------------------------------------ bridge
 
-    /**
-     * 执行一次桥接：解析 Gboard/豆包 IME ID → arm 一次性回程令牌 → 切到豆包。
-     *
-     * @return true 表示已接管并完成切换（调用方应阻断原行为）；false 表示应放行原生行为。
-     */
     private static boolean bridgeToDoubao(String trigger) {
         if (sBridging) return false;
         InputMethodService svc = sServiceRef.get();
@@ -475,33 +749,55 @@ public final class GboardVoiceRelayHook {
             return false;
         }
 
+        final String token = Long.toHexString(now) + "-" + (++sTokenSeq);
+        final String returnId = gboardId;
+        final String src = trigger;
+
+        // 主通道：直发显式前台广播给豆包进程（不受 Android 11+ ConfigProvider 包可见性限制）
+        sendArmBroadcast(svc, returnId, src, token);
+
+        // 辅通道：尽力写入 ConfigProvider（在包可见放开时作为冷启动备份，失败不阻断）
         try {
             Bundle req = new Bundle();
-            req.putString(ConfigProvider.EXTRA_RETURN_IME_ID, gboardId);
-            req.putString(ConfigProvider.EXTRA_TRIGGER_SOURCE, trigger);
-            Bundle resp = svc.getContentResolver().call(
+            req.putString(ConfigProvider.EXTRA_RETURN_IME_ID, returnId);
+            req.putString(ConfigProvider.EXTRA_TRIGGER_SOURCE, src);
+            svc.getContentResolver().call(
                     ConfigProvider.CONTENT_URI, ConfigProvider.METHOD_ARM_VOICE_RELAY, null, req);
-            if (resp == null || !resp.getBoolean(ConfigProvider.EXTRA_ARMED, false)) {
-                MainHook.logTrace(TAG + " arm failed, passthrough trigger=" + trigger);
-                return false;
-            }
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " arm err: " + t.getMessage());
-            return false;
+        } catch (Throwable ignored) {
         }
 
         sLastBridgeMs = now;
         sBridging = true;
         try {
             svc.switchInputMethod(doubaoId);
-            MainHook.logTrace(TAG + " bridged to doubao via " + trigger
-                    + " return=" + gboardId);
+            MainHook.logTrace(TAG + " bridged to doubao via " + src
+                    + " token=" + token + " return=" + returnId);
+            // 若豆包此前未驻留进程，220ms 后补发一次同 token 前台广播供刚启动的接收器消费
+            final Context appCtx = svc.getApplicationContext();
+            MAIN.postDelayed(() -> sendArmBroadcast(appCtx, returnId, src, token),
+                    COLD_START_REPLAY_DELAY_MS);
         } catch (Throwable t) {
             MainHook.logTrace(TAG + " switch to doubao err: " + t.getMessage());
+            return false;
         } finally {
             sBridging = false;
         }
         return true;
+    }
+
+    private static void sendArmBroadcast(Context ctx, String returnImeId, String trigger, String token) {
+        if (ctx == null) return;
+        try {
+            Intent i = new Intent(MainHook.ACTION_VOICE_RELAY_ARM);
+            i.setPackage(MainHook.TARGET_PKG);
+            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            i.putExtra(ConfigProvider.EXTRA_RETURN_IME_ID, returnImeId);
+            i.putExtra(ConfigProvider.EXTRA_TRIGGER_SOURCE, trigger);
+            i.putExtra("relay_token", token);
+            ctx.sendBroadcast(i);
+        } catch (Throwable t) {
+            MainHook.logTrace(TAG + " sendArmBroadcast err: " + t.getMessage());
+        }
     }
 
     private static String str(CharSequence cs) {

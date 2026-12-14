@@ -93,6 +93,12 @@ public class ConfigProvider extends ContentProvider {
                 sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true));
         out.putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR,
                 sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true));
+        out.putBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS,
+                sp.getBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, true));
+        out.putInt(MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS,
+                SpacebarVoiceGesture.clampHoldMs(sp.getInt(
+                        MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS,
+                        SpacebarVoiceGesture.DEFAULT_HOLD_MS)));
         out.putBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN,
                 sp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true));
         return out;

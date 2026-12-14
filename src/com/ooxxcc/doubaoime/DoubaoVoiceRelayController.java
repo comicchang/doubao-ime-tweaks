@@ -1,7 +1,11 @@
 package com.ooxxcc.doubaoime;
 
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.inputmethodservice.InputMethodService;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.View;
@@ -13,17 +17,19 @@ import java.lang.reflect.Method;
 import java.util.Locale;
 
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XSharedPreferences;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
  * 豆包侧语音接力控制器（作用域：com.bytedance.android.doubaoime）。
  *
- * <p>当 Gboard 通过 {@link GboardVoiceRelayHook} 切换到豆包并留下一次性回程令牌时：
+ * <p>当 Gboard 通过 {@link GboardVoiceRelayHook} 切换到豆包时：
  * <ol>
- *   <li>键盘视图弹起后 120ms 内消费令牌，开启 {@link VoiceRelayState} 会话；</li>
- *   <li>发送 HyperOS 官方语音广播 {@code miui.intent.action.START_IME_VOICE_INPUT}
- *       自动开麦；350ms 后若语音面板未拉起，则在 IME 根视图树内兜底点击语音键一次；</li>
+ *   <li>接收显式前台广播 {@link MainHook#ACTION_VOICE_RELAY_ARM}（按 {@code relay_token} 去重，
+ *       彻底绕开 Android 11+ 包可见性对 {@link ConfigProvider} 的拦截）；</li>
+ *   <li>键盘视图就绪后消费令牌并发送 {@code miui.intent.action.START_IME_VOICE_INPUT}
+ *       （带 {@code FLAG_RECEIVER_FOREGROUND}）立即拉起豆包原生语音 UI；</li>
  *   <li>识别文本上屏后静默 900ms、或语音面板关闭时，自动切回 Gboard；</li>
  *   <li>键盘隐藏/换输入时清空会话，绝不影响后续手动使用豆包。</li>
  * </ol>
@@ -32,14 +38,10 @@ public final class DoubaoVoiceRelayController {
 
     private static final String TAG = "DoubaoVoiceRelay";
 
-    /** HyperOS 官方语音输入广播（与 InputMethodBottomManager 完全一致）。 */
     private static final String MIUI_VOICE_ACTION = "miui.intent.action.START_IME_VOICE_INPUT";
 
-    /** 等待新键盘窗口就绪后再消费令牌，避免窗口尚未创建导致广播失效。 */
-    private static final long CONSUME_DELAY_MS = 120L;
-    /** 广播发出后等待语音面板拉起的兜底窗口。 */
+    private static final long CONSUME_DELAY_MS = 100L;
     private static final long FALLBACK_CLICK_DELAY_MS = 350L;
-    /** 静默收尾检查点（略大于状态机 debounce，避免边界抖动）。 */
     private static final long QUIET_CHECK_DELAY_MS = VoiceRelayState.QUIET_RETURN_DEBOUNCE_MS + 50L;
 
     private static final String[] VOICE_VIEW_MARKERS = {
@@ -49,17 +51,17 @@ public final class DoubaoVoiceRelayController {
     private static final VoiceRelayState STATE = new VoiceRelayState();
     private static volatile WeakReference<InputMethodService> sServiceRef = new WeakReference<>(null);
 
-    /** 会话活跃快速门（避免每次按键都进状态机锁）。 */
     private static volatile boolean sSessionActive = false;
-    /** 会话代次，用于失效所有延迟任务（静默收尾/兜底点击）。 */
     private static volatile int sSessionGen = 0;
     private static volatile boolean sAutoReturn = true;
     private static volatile boolean sFallbackClicked = false;
     private static volatile boolean sComposingSeen = false;
     private static volatile Integer sBaseBoardType = null;
+    private static volatile String sLastAcceptedToken = null;
 
     private static volatile Class<?> sJniClass;
     private static volatile boolean sHooksInstalled = false;
+    private static volatile boolean sArmReceiverRegistered = false;
 
     private DoubaoVoiceRelayController() {
     }
@@ -77,15 +79,77 @@ public final class DoubaoVoiceRelayController {
         }
     }
 
+    // --------------------------------------------------------- arm broadcast rx
+
+    private static synchronized void ensureArmReceiverRegistered(Context ctx) {
+        if (sArmReceiverRegistered || ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        if (app == null) app = ctx;
+        try {
+            BroadcastReceiver rx = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null || !MainHook.ACTION_VOICE_RELAY_ARM.equals(intent.getAction())) {
+                        return;
+                    }
+                    String returnId = intent.getStringExtra(ConfigProvider.EXTRA_RETURN_IME_ID);
+                    String trigger = intent.getStringExtra(ConfigProvider.EXTRA_TRIGGER_SOURCE);
+                    String token = intent.getStringExtra("relay_token");
+                    // 安全护栏：仅接受回程目标为 Gboard 的桥接广播
+                    if (returnId == null || !returnId.startsWith(MainHook.GBOARD_PKG + "/")) {
+                        return;
+                    }
+                    if (token != null && token.equals(sLastAcceptedToken)) {
+                        return;
+                    }
+                    sLastAcceptedToken = token;
+                    STATE.arm(returnId, trigger, SystemClock.uptimeMillis());
+                    MainHook.logTrace(TAG + " armed via broadcast trigger=" + trigger
+                            + " token=" + token);
+                    InputMethodService svc = sServiceRef.get();
+                    if (svc != null && svc.isInputViewShown() && !sSessionActive) {
+                        scheduleConsume(svc);
+                    }
+                }
+            };
+            IntentFilter filter = new IntentFilter(MainHook.ACTION_VOICE_RELAY_ARM);
+            if (Build.VERSION.SDK_INT >= 33) {
+                app.registerReceiver(rx, filter, Context.RECEIVER_EXPORTED);
+            } else {
+                app.registerReceiver(rx, filter);
+            }
+            sArmReceiverRegistered = true;
+            MainHook.logTrace(TAG + " arm broadcast receiver registered");
+        } catch (Throwable t) {
+            MainHook.logTrace(TAG + " register arm receiver err: " + t.getMessage());
+        }
+    }
+
     // ---------------------------------------------------------------- lifecycle
 
     private static void hookImeLifecycle(ClassLoader cl) {
+        try {
+            XposedHelpers.findAndHookMethod(
+                    InputMethodService.class, "onCreate", new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!(param.thisObject instanceof InputMethodService)) return;
+                            InputMethodService svc = (InputMethodService) param.thisObject;
+                            sServiceRef = new WeakReference<>(svc);
+                            ensureArmReceiverRegistered(svc);
+                        }
+                    });
+        } catch (Throwable t) {
+            MainHook.logTrace(TAG + " hook onCreate err: " + t.getMessage());
+        }
+
         XC_MethodHook onViewShown = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 if (!(param.thisObject instanceof InputMethodService)) return;
                 InputMethodService svc = (InputMethodService) param.thisObject;
                 sServiceRef = new WeakReference<>(svc);
+                ensureArmReceiverRegistered(svc);
                 scheduleConsume(svc);
             }
         };
@@ -97,7 +161,6 @@ public final class DoubaoVoiceRelayController {
         } catch (Throwable t) {
             MainHook.logTrace(TAG + " hook onStartInputView err: " + t.getMessage());
         }
-        // 宿主若重写 onStartInputView 且不回调 super，需要在具体服务类上补一层 Hook
         try {
             Class<?> imeCls = XposedHelpers.findClass(
                     "com.bytedance.android.doubaoime.ImeService", cl);
@@ -140,7 +203,6 @@ public final class DoubaoVoiceRelayController {
         }
     }
 
-    /** 120ms 后消费令牌：此时豆包键盘窗口已就绪，可安全发送语音广播。 */
     private static void scheduleConsume(final InputMethodService svc) {
         if (svc == null || sSessionActive) return;
         MainHook.getMainHandler().postDelayed(() -> tryConsumeAndStart(svc), CONSUME_DELAY_MS);
@@ -148,21 +210,34 @@ public final class DoubaoVoiceRelayController {
 
     private static void tryConsumeAndStart(final InputMethodService svc) {
         if (sSessionActive) return;
-        Bundle resp;
-        try {
-            resp = svc.getContentResolver().call(
-                    ConfigProvider.CONTENT_URI, ConfigProvider.METHOD_CONSUME_VOICE_RELAY,
-                    null, null);
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " consume err: " + t.getMessage());
-            return;
+        long now = SystemClock.uptimeMillis();
+
+        String returnImeId = null;
+        String triggerSource = null;
+
+        // 主通道：消费广播写入的本地待执行令牌
+        VoiceRelayState.Pending local = STATE.consumePending(now);
+        if (local != null) {
+            returnImeId = local.returnImeId;
+            triggerSource = local.triggerSource;
+        } else {
+            // 辅通道：兜底查询 ConfigProvider（若可用）
+            try {
+                Bundle resp = svc.getContentResolver().call(
+                        ConfigProvider.CONTENT_URI, ConfigProvider.METHOD_CONSUME_VOICE_RELAY,
+                        null, null);
+                if (resp != null && resp.getBoolean(ConfigProvider.EXTRA_ARMED, false)) {
+                    returnImeId = resp.getString(ConfigProvider.EXTRA_RETURN_IME_ID);
+                    triggerSource = resp.getString(ConfigProvider.EXTRA_TRIGGER_SOURCE);
+                }
+            } catch (Throwable ignored) {
+            }
         }
-        if (resp == null || !resp.getBoolean(ConfigProvider.EXTRA_ARMED, false)) return;
-        String returnImeId = resp.getString(ConfigProvider.EXTRA_RETURN_IME_ID);
+
         if (returnImeId == null || returnImeId.isEmpty()) return;
 
         sAutoReturn = readAutoReturn(svc);
-        if (!STATE.startSession(returnImeId, SystemClock.uptimeMillis())) return;
+        if (!STATE.startSession(returnImeId, now)) return;
 
         sSessionGen++;
         sSessionActive = true;
@@ -170,13 +245,22 @@ public final class DoubaoVoiceRelayController {
         sComposingSeen = false;
         sBaseBoardType = currentBoardType(svc.getClass().getClassLoader());
         MainHook.logTrace(TAG + " relay session start return=" + returnImeId
-                + " trigger=" + resp.getString(ConfigProvider.EXTRA_TRIGGER_SOURCE));
+                + " trigger=" + triggerSource + " autoReturn=" + sAutoReturn);
 
         sendVoiceBroadcast(svc);
         scheduleFallbackClick(sSessionGen);
     }
 
     private static boolean readAutoReturn(InputMethodService svc) {
+        try {
+            XSharedPreferences xsp = new XSharedPreferences(
+                    MainHook.MODULE_PKG, ConfigActivity.LOCAL_UI_PREF);
+            xsp.reload();
+            if (xsp.getFile().canRead()) {
+                return xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true);
+            }
+        } catch (Throwable ignored) {
+        }
         try {
             Bundle cfg = svc.getContentResolver().call(
                     ConfigProvider.CONTENT_URI, ConfigProvider.METHOD_GET_CONFIG, null, null);
@@ -208,12 +292,10 @@ public final class DoubaoVoiceRelayController {
             if (STATE.hasCommittedText()) return;
             Integer now = currentBoardType(serviceClassLoader());
             if (sBaseBoardType == null || now == null) {
-                // 无法观测键盘面板类型时保守跳过，避免在广播已开麦时误点导致停止录音
                 MainHook.logTrace(TAG + " board type unobservable, skip fallback");
                 return;
             }
             if (!now.equals(sBaseBoardType)) {
-                // 键盘面板类型已变化，说明语音面板已被广播拉起
                 MainHook.logTrace(TAG + " voice panel launched by broadcast, skip fallback");
                 return;
             }
@@ -309,7 +391,6 @@ public final class DoubaoVoiceRelayController {
                 Class<?> cls = XposedHelpers.findClass(name, cl);
                 hooked += hookConnectionObservation(cls);
             } catch (Throwable ignored) {
-                // 该类不存在于当前宿主版本，继续尝试下一个候选
             }
         }
         if (hooked == 0) {
@@ -384,7 +465,6 @@ public final class DoubaoVoiceRelayController {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         if (!sSessionActive || !STATE.hasCommittedText()) return;
-                        // 上屏后键盘从语音面板切回普通键盘 → 语音面板已关闭，立即收尾
                         STATE.onVoicePanelClosed(SystemClock.uptimeMillis());
                         maybeReturn(sSessionGen);
                     }
@@ -453,7 +533,6 @@ public final class DoubaoVoiceRelayController {
         }
     }
 
-    /** 诊断：当前是否有接力会话（供状态页/日志使用）。 */
     public static boolean isSessionActive() {
         return sSessionActive;
     }
