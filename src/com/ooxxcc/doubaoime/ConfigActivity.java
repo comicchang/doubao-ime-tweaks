@@ -74,6 +74,7 @@ public class ConfigActivity extends Activity {
     private int mBottomBarBlur = 20;
     private int mKeyboardBottomPaddingDp = 0;
     private boolean mSwipeDismissTopBar = true;
+    private boolean mFoldableNativeSplit = true;
 
     // Gboard ↔ 豆包语音桥接
     private boolean mGboardRelayEnable = false;
@@ -371,7 +372,7 @@ public class ConfigActivity extends Activity {
 
         boolean samiBundled = StandaloneSamiBridge.resolveNativeLibDir(this, getApplicationInfo().sourceDir) != null;
         MagiTriadView triad = ui.magiTriad(
-                new String[]{"IME", "GBOARD", "SAMI"},
+                new String[]{"HOOK", "GBOARD", "SAMI"},
                 new int[]{
                         MagiTriadView.STATE_ONLINE,
                         mGboardRelayEnable ? MagiTriadView.STATE_ONLINE : MagiTriadView.STATE_OFFLINE,
@@ -1009,6 +1010,7 @@ public class ConfigActivity extends Activity {
         if (MainHook.KEY_COMPACT_BOTTOM_BAR.equals(id)) return mCompactBottomBar;
         if (MainHook.KEY_BOTTOM_BAR_GLASS.equals(id)) return mBottomBarGlass;
         if (MainHook.KEY_SWIPE_DISMISS_TOPBAR.equals(id)) return mSwipeDismissTopBar;
+        if (MainHook.KEY_FOLDABLE_NATIVE_SPLIT.equals(id)) return mFoldableNativeSplit;
         return false;
     }
 
@@ -1021,6 +1023,7 @@ public class ConfigActivity extends Activity {
         else if (MainHook.KEY_COMPACT_BOTTOM_BAR.equals(id)) mCompactBottomBar = v;
         else if (MainHook.KEY_BOTTOM_BAR_GLASS.equals(id)) mBottomBarGlass = v;
         else if (MainHook.KEY_SWIPE_DISMISS_TOPBAR.equals(id)) mSwipeDismissTopBar = v;
+        else if (MainHook.KEY_FOLDABLE_NATIVE_SPLIT.equals(id)) mFoldableNativeSplit = v;
     }
 
     private String getChoiceStoredValue(HiddenConfigSpec.Option opt) {
@@ -1143,6 +1146,7 @@ public class ConfigActivity extends Activity {
         mBottomBarBlur = sp.getInt(MainHook.KEY_BOTTOM_BAR_BLUR, 20);
         mKeyboardBottomPaddingDp = sp.getInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, 0);
         mSwipeDismissTopBar = sp.getBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, true);
+        mFoldableNativeSplit = sp.getBoolean(MainHook.KEY_FOLDABLE_NATIVE_SPLIT, true);
         mGboardRelayEnable = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
         mGboardRelayMic = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
         mGboardRelayHyperBar = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
@@ -1175,6 +1179,7 @@ public class ConfigActivity extends Activity {
                 .putInt(MainHook.KEY_BOTTOM_BAR_BLUR, mBottomBarBlur)
                 .putInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, mKeyboardBottomPaddingDp)
                 .putBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, mSwipeDismissTopBar)
+                .putBoolean(MainHook.KEY_FOLDABLE_NATIVE_SPLIT, mFoldableNativeSplit)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, mGboardRelayEnable)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, mGboardRelayMic)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, mGboardRelayHyperBar)

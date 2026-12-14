@@ -86,6 +86,7 @@ public class ConfigProvider extends ContentProvider {
         out.putInt(MainHook.KEY_BOTTOM_BAR_BLUR, sp.getInt(MainHook.KEY_BOTTOM_BAR_BLUR, 20));
         out.putInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, sp.getInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, 0));
         out.putBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, sp.getBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, true));
+        out.putBoolean(MainHook.KEY_FOLDABLE_NATIVE_SPLIT, sp.getBoolean(MainHook.KEY_FOLDABLE_NATIVE_SPLIT, true));
         out.putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
         out.putBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE,
                 sp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false));

@@ -77,6 +77,7 @@ public final class HiddenConfigSpec {
     public static final String KEY_BOTTOM_BAR_BLUR = "bottom_bar_blur";
     public static final String KEY_KEYBOARD_BOTTOM_PADDING_DP = "keyboard_bottom_padding_dp";
     public static final String KEY_SWIPE_DISMISS_TOPBAR = "swipe_dismiss_topbar";
+    public static final String KEY_FOLDABLE_NATIVE_SPLIT = "foldable_native_split";
 
     public static final class Option {
         public final String id;
@@ -277,6 +278,12 @@ public final class HiddenConfigSpec {
                 KEY_SWIPE_DISMISS_TOPBAR, PAGE_CORE, "HyperOS 底栏与手势（借鉴 XGboard）", "下滑", C_AMBER,
                 "顶部栏下滑收起键盘", true,
                 "在顶部候选栏/工具栏区域单指快速向下滑动超过 36dp 时直接收起键盘（自动取消按钮误触，不影响候选词横向滑动）。实时生效，无需重启。",
+                false));
+
+        list.add(directBool(
+                KEY_FOLDABLE_NATIVE_SPLIT, PAGE_CORE, "折叠屏大屏适配", "分体", C_BLUE,
+                "折叠屏内屏解锁原生真分体键盘", true,
+                "解锁豆包输入法内置 C++ 原生 26 键分体布局（含双 G/双 V/双空格与真实中缝）：仅在折叠屏展开内屏（短边 ≥ 580dp）竖屏时自动激活原生分体与大屏高度，外屏折叠态保持普通布局；工具栏内仍可随时切换合并/分体。",
                 false));
 
         // =====================================================================

@@ -88,6 +88,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public static final String KEY_BOTTOM_BAR_BLUR = HiddenConfigSpec.KEY_BOTTOM_BAR_BLUR;
     public static final String KEY_KEYBOARD_BOTTOM_PADDING_DP = HiddenConfigSpec.KEY_KEYBOARD_BOTTOM_PADDING_DP;
     public static final String KEY_SWIPE_DISMISS_TOPBAR = HiddenConfigSpec.KEY_SWIPE_DISMISS_TOPBAR;
+    public static final String KEY_FOLDABLE_NATIVE_SPLIT = HiddenConfigSpec.KEY_FOLDABLE_NATIVE_SPLIT;
     public static final String KEY_HIDDEN_OVERRIDES_JSON = "hidden_overrides_json";
 
     /** Gboard ↔ 豆包语音桥接：总开关默认关闭，零意外副作用。 */
@@ -125,6 +126,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile int sBottomBarBlur = 20;
     private static volatile int sKeyboardBottomPaddingDp = 0;
     private static volatile boolean sSwipeDismissTopBar = true;
+    private static volatile boolean sFoldableNativeSplit = true;
     private static volatile long sLastPulledConfigRev = 0L;
 
     private static volatile String[] sLastOriginalTriggers = new String[0];
@@ -224,6 +226,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         TopBarController.installHooks(lpparam.classLoader);
         HyperBottomBarController.installHooks(lpparam.classLoader);
         KeyboardPaddingAndGestureController.installHooks();
+        FoldableSplitController.installHooks(lpparam.classLoader);
         HiddenConfigHook.installHooks(lpparam.classLoader);
         DoubaoHeadlessAsrHost.installHooks(lpparam.classLoader);
     }
@@ -1010,6 +1013,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sBottomBarBlur = Math.max(4, Math.min(60, b.getInt(KEY_BOTTOM_BAR_BLUR, sBottomBarBlur)));
             sKeyboardBottomPaddingDp = Math.max(0, Math.min(48, b.getInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, sKeyboardBottomPaddingDp)));
             sSwipeDismissTopBar = b.getBoolean(KEY_SWIPE_DISMISS_TOPBAR, sSwipeDismissTopBar);
+            sFoldableNativeSplit = b.getBoolean(KEY_FOLDABLE_NATIVE_SPLIT, sFoldableNativeSplit);
             String json = b.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}");
             HiddenConfigHook.applyLiveUpdate(json);
             savePrefs(ctx);
@@ -1055,6 +1059,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sBottomBarBlur = Math.max(4, Math.min(60, xsp.getInt(KEY_BOTTOM_BAR_BLUR, sBottomBarBlur)));
             sKeyboardBottomPaddingDp = Math.max(0, Math.min(48, xsp.getInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, sKeyboardBottomPaddingDp)));
             sSwipeDismissTopBar = xsp.getBoolean(KEY_SWIPE_DISMISS_TOPBAR, sSwipeDismissTopBar);
+            sFoldableNativeSplit = xsp.getBoolean(KEY_FOLDABLE_NATIVE_SPLIT, sFoldableNativeSplit);
             String json = xsp.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}");
             HiddenConfigHook.applyLiveUpdate(json);
             savePrefs(ctx);
@@ -1076,6 +1081,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                 sCompactBottomBar, sBottomBarHeightDp, sBottomBarGlass, sBottomBarOpacity, sBottomBarBlur);
         KeyboardPaddingAndGestureController.updateConfig(
                 sKeyboardBottomPaddingDp, sSwipeDismissTopBar);
+        FoldableSplitController.updateConfig(sFoldableNativeSplit);
     }
 
     private static void loadPrefs(Context ctx) {
@@ -1094,6 +1100,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sBottomBarBlur = sp.getInt(KEY_BOTTOM_BAR_BLUR, 20);
             sKeyboardBottomPaddingDp = sp.getInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, 0);
             sSwipeDismissTopBar = sp.getBoolean(KEY_SWIPE_DISMISS_TOPBAR, true);
+            sFoldableNativeSplit = sp.getBoolean(KEY_FOLDABLE_NATIVE_SPLIT, true);
             TopBarController.updateConfig(sShrinkTopBarInChinese, sTopBarScalePercent);
             applyLiveUiControllers();
             HiddenConfigHook.loadFromJson(sp.getString(KEY_HIDDEN_OVERRIDES_JSON, "{}"));
@@ -1118,6 +1125,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     .putInt(KEY_BOTTOM_BAR_BLUR, sBottomBarBlur)
                     .putInt(KEY_KEYBOARD_BOTTOM_PADDING_DP, sKeyboardBottomPaddingDp)
                     .putBoolean(KEY_SWIPE_DISMISS_TOPBAR, sSwipeDismissTopBar)
+                    .putBoolean(KEY_FOLDABLE_NATIVE_SPLIT, sFoldableNativeSplit)
                     .putString(KEY_HIDDEN_OVERRIDES_JSON, HiddenConfigHook.exportToJson())
                     .commit();
         } catch (Throwable ignored) {

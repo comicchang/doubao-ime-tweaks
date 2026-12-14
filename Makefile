@@ -16,6 +16,7 @@ test-java:
 		src/com/ooxxcc/doubaoime/SpacebarVoiceGesture.java \
 		src/com/ooxxcc/doubaoime/HeadlessAsrProtocol.java \
 		src/com/ooxxcc/doubaoime/ScaledTouchGeometry.java \
+		src/com/ooxxcc/doubaoime/FoldableSplitPolicy.java \
 		src/com/ooxxcc/evaui/EvaPalette.java \
 		tests/SkinXmlPatcherTest.java \
 		tests/HiddenConfigSpecTest.java \
@@ -24,6 +25,7 @@ test-java:
 		tests/SpacebarVoiceGestureTest.java \
 		tests/HeadlessAsrProtocolTest.java \
 		tests/ScaledTouchGeometryTest.java \
+		tests/FoldableSplitPolicyTest.java \
 		tests/EvaPaletteTest.java
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SkinXmlPatcherTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HiddenConfigSpecTest
@@ -32,6 +34,7 @@ test-java:
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SpacebarVoiceGestureTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HeadlessAsrProtocolTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.ScaledTouchGeometryTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.FoldableSplitPolicyTest
 	@java -cp out/test-classes com.ooxxcc.evaui.EvaPaletteTest
 
 test-unit:
