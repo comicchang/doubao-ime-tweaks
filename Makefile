@@ -14,16 +14,19 @@ test-java:
 		src/com/ooxxcc/doubaoime/ApkSymbolCache.java \
 		src/com/ooxxcc/doubaoime/VoiceRelayState.java \
 		src/com/ooxxcc/doubaoime/SpacebarVoiceGesture.java \
+		src/com/ooxxcc/doubaoime/HeadlessAsrProtocol.java \
 		tests/SkinXmlPatcherTest.java \
 		tests/HiddenConfigSpecTest.java \
 		tests/SwipeAndCacheTest.java \
 		tests/VoiceRelayStateTest.java \
-		tests/SpacebarVoiceGestureTest.java
+		tests/SpacebarVoiceGestureTest.java \
+		tests/HeadlessAsrProtocolTest.java
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SkinXmlPatcherTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HiddenConfigSpecTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SwipeAndCacheTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.VoiceRelayStateTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SpacebarVoiceGestureTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.HeadlessAsrProtocolTest
 
 test-unit:
 	python3 -m unittest discover -s tests -p "test_*.py" -v

@@ -1,28 +1,27 @@
 package com.ooxxcc.doubaoime;
 
-import android.app.Activity;
+import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
-import android.inputmethodservice.InputMethodService;
+import android.media.AudioFormat;
+import android.media.AudioRecord;
+import android.media.MediaRecorder;
 import android.os.Bundle;
 import android.os.Handler;
-import android.os.Looper;
-import android.os.SystemClock;
-import android.view.HapticFeedbackConstants;
-import android.view.MotionEvent;
-import android.view.View;
-import android.view.ViewGroup;
-import android.view.inputmethod.EditorInfo;
-import android.view.inputmethod.InputMethodInfo;
-import android.view.inputmethod.InputMethodManager;
-import android.view.inputmethod.InputMethodSubtype;
+import android.os.HandlerThread;
+import android.os.Message;
+import android.os.Messenger;
 
-import java.lang.ref.WeakReference;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.lang.reflect.Proxy;
+import java.util.ArrayDeque;
 import java.util.List;
-import java.util.Locale;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XSharedPreferences;
@@ -30,851 +29,908 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
- * Gboard 侧语音桥接拦截器（作用域：com.google.android.inputmethod.latin）。
+ * Gboard 原生语音 UI + 豆包无头语音识别引擎接管器（作用域：com.google.android.inputmethod.latin）。
  *
- * <p>统一接管三条语音入口，均切到豆包输入法并拉起豆包原生语音界面：
- * <ol>
- *   <li>Gboard 顶部建议栏/工具栏麦克风键（触摸分发层命中 SoftKeyView，0ms 判定，无长按等待）；</li>
- *   <li>HyperOS 底部栏语音键（Hook {@code MiuiVoiceInputListener#onClick} 与 {@code voiceInput}，0ms 触发）；</li>
- *   <li>空格键原地长按（{@link SpacebarVoiceGesture}：静止满阈值轻震切豆包；按下即横滑 > 12dp 锁死光标模式，
- *       100% 保留 Gboard 原生空格左右滑移光标）。</li>
- * </ol>
- *
- * <p>跨进程通道：配置读取优先走 {@link XSharedPreferences}（彻底绕开 Android 11+ 包可见性
- * 导致的 {@code Unknown authority}）；向豆包交接回程 IME ID 改为显式前台广播
- * {@link MainHook#ACTION_VOICE_RELAY_ARM}（0ms + 220ms 双发防冷启动丢包，由豆包按 token 去重）。
+ * <p>核心原则：
+ * <ul>
+ *   <li>完全不动 Gboard 任何按键与 UI（空格键、光标滑动、右上角麦克风、录音动画、停止按钮 100% 保持原版 Gboard）；</li>
+ *   <li>彻底不切输入法、不在键盘之间跳来跳去；</li>
+ *   <li>在 Gboard 内部 {@code SpeechRecognitionFacilitator}（{@code kki}）引擎工厂接缝处注入
+ *       {@code SpeechRecognizer}（{@code kms}）动态代理：由 Gboard 前台采集 16kHz PCM 并驱动原生音量波纹，
+ *       通过跨进程 {@link Messenger} 喂给后台静默运行的豆包 {@link DoubaoHeadlessAsrHost}（原生 {@code IAsr}/{@code SdkImpl}），
+ *       再将豆包流式/最终文本封装为 Gboard 原生 {@code VoiceTranscription}（{@code aaks}/{@code aakw}）回调上屏。</li>
+ * </ul>
  */
 public final class GboardVoiceRelayHook {
 
-    private static final String TAG = "GboardVoiceRelay";
+    private static final String TAG = "GboardDoubaoAsr";
+    /** 当前 Gboard 版本的 SpeechRecognitionFacilitator 混淆名，挂载前会做严格方法签名校验。 */
+    private static final String FACILITATOR_CANDIDATE = "kki";
 
-    private static final long BRIDGE_DEBOUNCE_MS = 500L;
-    private static final long COLD_START_REPLAY_DELAY_MS = 220L;
-    private static final String MIUI_BOTTOM_MANAGER = "com.miui.inputmethod.InputMethodBottomManager";
-
-    private static final String[] VOICE_IME_MARKERS = {
-            "com.google.android.tts",
-            "com.google.android.googlequicksearchbox",
-            "voiceinput",
-            "voice_input",
-            "voicesearch"
-    };
-
-    private static final String[] VOICE_INTENT_ACTIONS = {
-            "android.speech.action.RECOGNIZE_SPEECH",
-            "android.speech.action.WEB_SEARCH",
-            "android.intent.action.VOICE_COMMAND",
-            "com.google.android.voicesearch.action.VOICE_SEARCH"
-    };
-
-    /** 语音/麦克风控件特征（小写匹配，避免 "economic" 之类的 "mic" 误命中）。 */
-    private static final String[] VOICE_VIEW_MARKERS = {
-            "语音", "麦克风", "voice", "asr", "microphone", "dictation", "speech",
-            "mic_", "_mic", " mic", "mic "
-    };
-
-    /** 空格键明确特征（配合底部居中宽键几何特征，兼容多语言空格文案如"英语"/"拼音"）。 */
-    private static final String[] SPACE_VIEW_MARKERS = {
-            "空格", "space", "key_pos_space"
-    };
+    private static final long BIND_TIMEOUT_MS = 2500L;
+    private static final long STOP_GRACE_MS = 3800L;
+    private static final int MAX_PENDING_PCM_FRAMES = 150; // ~6 秒预缓冲，防冷启丢首字
 
     private static volatile boolean sEnabled = false;
-    private static volatile boolean sInterceptMic = true;
-    private static volatile boolean sInterceptHyperBar = true;
-    private static volatile boolean sSpaceLongPress = true;
-    private static volatile int sSpaceHoldMs = SpacebarVoiceGesture.DEFAULT_HOLD_MS;
     private static volatile long sConfigRev = Long.MIN_VALUE;
-    private static volatile boolean sMissingDoubaoLogged = false;
-    private static volatile boolean sMissingGboardIdLogged = false;
+    private static volatile Context sAppContext;
+    private static volatile ClassLoader sClassLoader;
 
-    private static volatile WeakReference<InputMethodService> sServiceRef = new WeakReference<>(null);
-    private static volatile long sLastBridgeMs = 0L;
-    private static volatile boolean sBridging = false;
-    private static volatile int sTokenSeq = 0;
+    // 动态解析并验真后的 Gboard 语音接口元数据
+    private static volatile GboardVoiceBinding sBinding;
 
-    private static volatile Field sPluginLoaderField;
-    private static volatile boolean sBottomBarVoiceHooked = false;
-    private static volatile boolean sConcreteServiceHooked = false;
-
-    private static final Handler MAIN = new Handler(Looper.getMainLooper());
-    private static final SpacebarVoiceGesture SPACE_GESTURE = new SpacebarVoiceGesture();
-    private static Runnable sPendingSpaceHold;
-    private static boolean sSynthesizingCancel = false;
-    private static boolean sPendingMicTap = false;
-    private static float sMicDownX = 0f;
-    private static float sMicDownY = 0f;
-    private static String sMicLabel = null;
-    private static int sTouchDiagCount = 0;
-    private static int sHeaderVoiceId = 0;
-    private static int sSpaceKeyId = 0;
-    private static boolean sIdsResolved = false;
+    // Gboard <-> 豆包跨进程 Messenger 状态
+    private static volatile HandlerThread sIpcThread;
+    private static volatile Handler sIpcHandler;
+    private static volatile Messenger sClientMessenger;
+    private static volatile Messenger sHostMessenger;
+    private static final AtomicInteger sSessionSeq = new AtomicInteger(0);
+    private static volatile ActiveSession sCurrentSession;
 
     private GboardVoiceRelayHook() {
     }
 
     public static void installHooks(ClassLoader cl) {
+        sClassLoader = cl;
         try {
-            refreshConfig(null);
-            hookImeLifecycle();
-            hookDecorTouchDispatch();
-            hookSwitchInputMethod();
-            hookStartActivity();
-            hookViewPerformClick();
-            hookHyperBottomBarVoice(cl);
-            MainHook.logTrace(TAG + " hooks installed in Gboard (enabled=" + sEnabled
-                    + " spaceHoldMs=" + sSpaceHoldMs + ")");
+            refreshConfig();
+            hookApplication();
+            installFacilitatorHook(cl);
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " installed (enabled=" + sEnabled + ")");
         } catch (Throwable t) {
-            MainHook.logTrace(TAG + " install err: " + t);
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " installHooks err: " + t);
         }
     }
 
-    // ------------------------------------------------------------------ config
-
-    private static void refreshConfig(Context ctx) {
-        if (refreshFromXsp()) return;
-        if (ctx == null) {
-            InputMethodService svc = sServiceRef.get();
-            if (svc != null) ctx = svc.getApplicationContext();
-        }
-        if (ctx == null) return;
-        try {
-            Bundle b = ctx.getContentResolver().call(
-                    ConfigProvider.CONTENT_URI, ConfigProvider.METHOD_GET_CONFIG, null, null);
-            if (b == null) return;
-            long rev = b.getLong(ConfigProvider.KEY_CONFIG_REV, 0L);
-            if (rev == sConfigRev) return;
-            sConfigRev = rev;
-            sEnabled = b.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
-            sInterceptMic = b.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
-            sInterceptHyperBar = b.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
-            sSpaceLongPress = b.getBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, true);
-            sSpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(b.getInt(
-                    MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
-        } catch (Throwable ignored) {
-            // Android 11+ 包可见性拦截 ConfigProvider 时静默忽略，由 XSP 主通道负责同步
-        }
-    }
-
-    private static boolean refreshFromXsp() {
-        try {
-            XSharedPreferences xsp = new XSharedPreferences(
-                    MainHook.MODULE_PKG, ConfigActivity.LOCAL_UI_PREF);
-            xsp.reload();
-            if (!xsp.getFile().canRead()) return false;
-            long rev = xsp.getLong(ConfigProvider.KEY_CONFIG_REV, 0L);
-            if (rev == sConfigRev && rev != 0L) return true;
-            sConfigRev = rev;
-            sEnabled = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
-            sInterceptMic = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
-            sInterceptHyperBar = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
-            sSpaceLongPress = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, true);
-            sSpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(xsp.getInt(
-                    MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
-            MainHook.logTrace(TAG + " xspSync rev=" + rev + " enabled=" + sEnabled
-                    + " mic=" + sInterceptMic + " bar=" + sInterceptHyperBar
-                    + " space=" + sSpaceLongPress + "(" + sSpaceHoldMs + "ms)");
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    // ---------------------------------------------------------------- lifecycle
-
-    private static void hookImeLifecycle() {
-        XposedHelpers.findAndHookMethod(
-                InputMethodService.class, "onCreate", new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!(param.thisObject instanceof InputMethodService)) return;
-                        InputMethodService svc = (InputMethodService) param.thisObject;
-                        sServiceRef = new WeakReference<>(svc);
-                        refreshConfig(svc.getApplicationContext());
-                        hookConcreteService(svc.getClass());
-                        tryHookBottomBarVoice();
-                    }
-                });
-
-        XposedHelpers.findAndHookMethod(
-                InputMethodService.class, "onStartInputView", EditorInfo.class, boolean.class,
-                startInputViewCallback());
-    }
-
-    private static XC_MethodHook startInputViewCallback() {
-        return new XC_MethodHook() {
-            @Override
-            protected void afterHookedMethod(MethodHookParam param) {
-                if (!(param.thisObject instanceof InputMethodService)) return;
-                InputMethodService svc = (InputMethodService) param.thisObject;
-                sServiceRef = new WeakReference<>(svc);
-                refreshConfig(svc.getApplicationContext());
-                tryHookBottomBarVoice();
-            }
-        };
-    }
-
-    private static void hookConcreteService(Class<?> cls) {
-        if (cls == null || cls == InputMethodService.class || sConcreteServiceHooked) return;
-        sConcreteServiceHooked = true;
-        try {
-            for (Method m : cls.getDeclaredMethods()) {
-                if (!"onStartInputView".equals(m.getName()) || m.getParameterTypes().length != 2) {
-                    continue;
-                }
-                m.setAccessible(true);
-                XposedBridge.hookMethod(m, startInputViewCallback());
-            }
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook concrete service err: " + t.getMessage());
-        }
-    }
-
-    // ------------------------------------ IME decor touch (top bar mic + spacebar)
-
-    /**
-     * 在 Gboard IME 窗口根 {@code DecorView} 的 {@code dispatchTouchEvent} 拦截两类自定义 SoftKeyView：
-     * <ol>
-     *   <li>顶部建议栏/工具栏麦克风键：抬手时发 {@code ACTION_CANCEL} 阻断 Gboard 原生语音并 0ms 切豆包；</li>
-     *   <li>空格键：使用 {@link SpacebarVoiceGesture} 区分原地静止长按（轻震切豆包）与横滑（原生移光标）。</li>
-     * </ol>
-     */
-    private static void hookDecorTouchDispatch() {
+    private static void hookApplication() {
         try {
             XposedHelpers.findAndHookMethod(
-                    ViewGroup.class, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                    Application.class,
+                    "onCreate",
+                    new XC_MethodHook() {
                         @Override
-                        protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!sEnabled || sSynthesizingCancel) return;
-                            if (!sInterceptMic && !sSpaceLongPress) return;
-                            if (!(param.thisObject instanceof ViewGroup)) return;
-                            View decor = currentImeDecorView();
-                            if (decor == null || param.thisObject != decor) return;
-                            MotionEvent ev = (MotionEvent) param.args[0];
-                            if (ev == null) return;
-                            if (handleImeDecorTouch(decor, ev)) {
-                                param.setResult(Boolean.TRUE);
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Context ctx = (Context) param.thisObject;
+                            if (ctx != null) {
+                                sAppContext = ctx.getApplicationContext();
                             }
                         }
                     });
         } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook decor dispatchTouchEvent err: " + t.getMessage());
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " hookApplication err: " + t);
         }
     }
 
-    private static boolean handleImeDecorTouch(View decor, MotionEvent ev) {
-        int action = ev.getActionMasked();
-        float x = ev.getX();
-        float y = ev.getY();
-        float density = decor.getResources().getDisplayMetrics().density;
-        float micSlop = 16f * density;
-        float spaceSlop = 12f * density;
+    private static void installFacilitatorHook(ClassLoader cl) {
+        GboardVoiceBinding binding = resolveBinding(cl);
+        if (binding == null) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " SpeechRecognitionFacilitator signature mismatch; hook skipped");
+            return;
+        }
+        sBinding = binding;
 
-        switch (action) {
-            case MotionEvent.ACTION_DOWN:
-                cancelSpaceHoldTimer();
-                SPACE_GESTURE.onUpOrCancel();
-                sPendingMicTap = false;
-                sMicLabel = null;
-
-                resolveGboardIds(decor);
-
-                // 优先直接按 Gboard 原生 ID 命中所有可见节点（穿透透明全屏手势/浮层兄弟容器！）
-                if (sInterceptMic && sHeaderVoiceId != 0
-                        && findVisibleViewByIdAt(decor, sHeaderVoiceId, x, y, 0) != null) {
-                    sPendingMicTap = true;
-                    sMicDownX = x;
-                    sMicDownY = y;
-                    sMicLabel = "key_pos_header_voice";
-                    MainHook.logTrace(TAG + " touchDown hit key_pos_header_voice at ("
-                            + (int) x + "," + (int) y + ")");
-                    return false;
+        // 1) Hook getRecognizerType(kmy) -> kmr：确保无 Google 服务/无离线包时 Gboard 仍认为语音就绪
+        if (binding.getTypeMethod != null && binding.fallbackTypeEnum != null) {
+            XposedBridge.hookMethod(binding.getTypeMethod, new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    refreshConfig();
+                    if (!sEnabled) return;
+                    param.setResult(binding.fallbackTypeEnum);
                 }
+            });
+        }
 
-                if (sSpaceLongPress && sSpaceKeyId != 0
-                        && findVisibleViewByIdAt(decor, sSpaceKeyId, x, y, 0) != null) {
-                    startSpaceLongPress(decor, x, y, spaceSlop);
-                    return false;
+        // 2) Hook getSpeechRecognizer(kmy) -> kms：返回我们的豆包引擎动态代理
+        XposedBridge.hookMethod(binding.getRecognizerMethod, new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                refreshConfig();
+                if (!sEnabled) return;
+                captureContextFromFacilitator(param.thisObject);
+                Object proxy = createRecognizerProxy(cl, binding);
+                if (proxy != null) {
+                    param.setResult(proxy);
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " supplied Doubao headless recognizer to Gboard UI");
                 }
+            }
+        });
 
-                // 兜底：若宿主版本改了资源 ID，再按叶节点特征回退
-                View leaf = findLeafAt(decor, x, y, 0);
-                if (leaf == null) return false;
+        XposedBridge.log(MainHook.TAG + ": " + TAG + " hooked " + binding.describe());
+    }
 
-                if (sInterceptMic) {
-                    String micHit = findMicLabelUpwards(leaf, decor, density);
-                    if (micHit != null) {
-                        sPendingMicTap = true;
-                        sMicDownX = x;
-                        sMicDownY = y;
-                        sMicLabel = micHit;
-                        MainHook.logTrace(TAG + " touchDown hit mic=" + micHit);
-                        return false;
-                    }
+    private static void captureContextFromFacilitator(Object facilitator) {
+        if (sAppContext != null || facilitator == null) return;
+        try {
+            for (Field f : facilitator.getClass().getDeclaredFields()) {
+                f.setAccessible(true);
+                Object v = f.get(facilitator);
+                if (v instanceof Context) {
+                    sAppContext = ((Context) v).getApplicationContext();
+                    return;
                 }
-
-                if (sSpaceLongPress && isSpacebarHit(leaf, decor, x, y, density)) {
-                    startSpaceLongPress(decor, x, y, spaceSlop);
-                }
-                return false;
-
-            case MotionEvent.ACTION_POINTER_DOWN:
-                sPendingMicTap = false;
-                cancelSpaceHoldTimer();
-                SPACE_GESTURE.cancelPending();
-                return false;
-
-            case MotionEvent.ACTION_MOVE:
-                if (sPendingMicTap) {
-                    if (Math.abs(x - sMicDownX) > micSlop || Math.abs(y - sMicDownY) > micSlop) {
-                        sPendingMicTap = false;
-                    }
-                }
-                if (SPACE_GESTURE.state() == SpacebarVoiceGesture.State.TRIGGERED_VOICE) {
-                    return true;
-                }
-                if (SPACE_GESTURE.onMove(x, y)) {
-                    cancelSpaceHoldTimer();
-                }
-                return false;
-
-            case MotionEvent.ACTION_UP:
-                cancelSpaceHoldTimer();
-                if (SPACE_GESTURE.onUpOrCancel()) {
-                    return true;
-                }
-                if (sPendingMicTap) {
-                    String label = sMicLabel;
-                    sPendingMicTap = false;
-                    sMicLabel = null;
-                    if (Math.abs(x - sMicDownX) <= micSlop && Math.abs(y - sMicDownY) <= micSlop) {
-                        sendSyntheticCancel(decor, x, y);
-                        if (bridgeToDoubao("topBarMic:" + label)) {
-                            return true;
+                if (v != null) {
+                    for (Field sub : v.getClass().getDeclaredFields()) {
+                        if (Context.class.isAssignableFrom(sub.getType())) {
+                            sub.setAccessible(true);
+                            Object c = sub.get(v);
+                            if (c instanceof Context) {
+                                sAppContext = ((Context) c).getApplicationContext();
+                                return;
+                            }
                         }
                     }
                 }
-                return false;
+            }
+        } catch (Throwable ignored) {
+        }
+    }
 
-            case MotionEvent.ACTION_CANCEL:
-                sPendingMicTap = false;
-                sMicLabel = null;
-                cancelSpaceHoldTimer();
-                SPACE_GESTURE.onUpOrCancel();
-                return false;
+    private static void refreshConfig() {
+        try {
+            XSharedPreferences xsp = new XSharedPreferences(MainHook.MODULE_PKG, ConfigActivity.LOCAL_UI_PREF);
+            xsp.reload();
+            if (!xsp.getFile().canRead()) return;
+            long rev = xsp.getLong("config_rev", -1L);
+            if (rev == sConfigRev && sConfigRev != Long.MIN_VALUE) return;
+            sEnabled = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
+            sConfigRev = rev;
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " config rev=" + rev + " enabled=" + sEnabled);
+        } catch (Throwable ignored) {
+        }
+    }
 
+    private static synchronized void ensureIpc() {
+        if (sIpcHandler != null) return;
+        sIpcThread = new HandlerThread("gboard-doubao-asr-ipc");
+        sIpcThread.start();
+        sIpcHandler = new Handler(sIpcThread.getLooper(), GboardVoiceRelayHook::handleHostMessage);
+        sClientMessenger = new Messenger(sIpcHandler);
+    }
+
+    private static void requestDoubaoBind(int sessionId) {
+        Context ctx = sAppContext;
+        if (ctx == null) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " bind skip: appContext null");
+            return;
+        }
+        ensureIpc();
+        try {
+            Intent intent = new Intent(HeadlessAsrProtocol.ACTION_HEADLESS_ASR_BIND);
+            intent.setComponent(new ComponentName(MainHook.TARGET_PKG, HeadlessAsrProtocol.DOUBAO_WAKE_RECEIVER));
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_INCLUDE_STOPPED_PACKAGES);
+            intent.putExtra(HeadlessAsrProtocol.EXTRA_CLIENT_MESSENGER, sClientMessenger);
+            intent.putExtra(HeadlessAsrProtocol.EXTRA_SESSION_ID, sessionId);
+            ctx.sendBroadcast(intent);
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " sent wake/bind broadcast to Doubao session=" + sessionId);
+        } catch (Throwable t) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " send bind broadcast err: " + t);
+        }
+    }
+
+    private static boolean handleHostMessage(Message msg) {
+        if (msg == null) return true;
+        int sessionId = msg.arg1;
+        ActiveSession session = sCurrentSession;
+        switch (msg.what) {
+            case HeadlessAsrProtocol.MSG_BOUND:
+                if (msg.replyTo != null) {
+                    sHostMessenger = msg.replyTo;
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " bound to Doubao host session=" + sessionId);
+                    if (session != null && session.sessionId == sessionId) {
+                        session.onHostBound(msg.replyTo);
+                    }
+                }
+                return true;
+            case HeadlessAsrProtocol.MSG_READY:
+                if (session != null && session.sessionId == sessionId) {
+                    session.onDoubaoReady();
+                }
+                return true;
+            case HeadlessAsrProtocol.MSG_TEXT:
+                if (session != null && session.sessionId == sessionId) {
+                    Bundle d = msg.getData();
+                    String text = (d != null) ? d.getString(HeadlessAsrProtocol.EXTRA_TEXT, "") : "";
+                    boolean isFinish = (msg.arg2 == 1);
+                    session.onDoubaoText(text, isFinish);
+                }
+                return true;
+            case HeadlessAsrProtocol.MSG_FINISHED:
+                if (session != null && session.sessionId == sessionId) {
+                    session.onDoubaoFinished();
+                }
+                return true;
+            case HeadlessAsrProtocol.MSG_ERROR:
+                if (session != null && session.sessionId == sessionId) {
+                    Bundle d = msg.getData();
+                    String errName = (d != null) ? d.getString(HeadlessAsrProtocol.EXTRA_ERROR_NAME, "ERROR") : "ERROR";
+                    session.onDoubaoError(errName, msg.arg2);
+                }
+                return true;
             default:
                 return false;
         }
     }
 
-    private static void cancelSpaceHoldTimer() {
-        if (sPendingSpaceHold != null) {
-            MAIN.removeCallbacks(sPendingSpaceHold);
-            sPendingSpaceHold = null;
-        }
-    }
-
-    private static void sendSyntheticCancel(View decor, float x, float y) {
-        long now = SystemClock.uptimeMillis();
-        MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, x, y, 0);
-        sSynthesizingCancel = true;
-        try {
-            decor.dispatchTouchEvent(cancel);
-        } catch (Throwable ignored) {
-        } finally {
-            sSynthesizingCancel = false;
-            cancel.recycle();
-        }
-    }
-
-    private static void startSpaceLongPress(View decor, float x, float y, float spaceSlop) {
-        final long holdMs = sSpaceHoldMs;
-        SPACE_GESTURE.onDown(x, y, SystemClock.uptimeMillis(), spaceSlop, holdMs);
-        MainHook.logTrace(TAG + " touchDown hit spacebar holdMs=" + holdMs
-                + " at (" + (int) x + "," + (int) y + ")");
-        final WeakReference<View> decorRef = new WeakReference<>(decor);
-        final float downX = x;
-        final float downY = y;
-        sPendingSpaceHold = () -> {
-            sPendingSpaceHold = null;
-            if (!SPACE_GESTURE.onHoldTimeout(SystemClock.uptimeMillis())) return;
-            View d = decorRef.get();
-            if (d != null) {
-                d.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                sendSyntheticCancel(d, downX, downY);
+    private static Object createRecognizerProxy(ClassLoader cl, final GboardVoiceBinding binding) {
+        final ActiveSession session = new ActiveSession(sSessionSeq.incrementAndGet(), binding);
+        InvocationHandler handler = (proxy, method, args) -> {
+            String name = method.getName();
+            if ("equals".equals(name) && args != null && args.length == 1) {
+                return proxy == args[0];
             }
-            bridgeToDoubao("spaceLongPress");
-        };
-        MAIN.postDelayed(sPendingSpaceHold, holdMs);
-    }
-
-    /**
-     * 遍历所有可见分支（不被透明全屏手势/浮层兄弟容器截断），查找命中 (winX, winY) 且 ID 匹配的视图。
-     */
-    private static View findVisibleViewByIdAt(View v, int targetId, float winX, float winY, int depth) {
-        if (v == null || depth > 32 || v.getVisibility() != View.VISIBLE || !v.isShown()) {
-            return null;
-        }
-        int w = v.getWidth();
-        int h = v.getHeight();
-        if (w <= 0 || h <= 0) return null;
-        if (v.getId() == targetId) {
-            int[] loc = new int[2];
-            v.getLocationInWindow(loc);
-            if (winX >= loc[0] && winX <= loc[0] + w && winY >= loc[1] && winY <= loc[1] + h) {
-                return v;
+            if ("hashCode".equals(name)) {
+                return System.identityHashCode(proxy);
             }
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = g.getChildCount() - 1; i >= 0; i--) {
-                View hit = findVisibleViewByIdAt(g.getChildAt(i), targetId, winX, winY, depth + 1);
-                if (hit != null) return hit;
+            if ("toString".equals(name)) {
+                return "DoubaoHeadlessRecognizer#" + session.sessionId;
             }
-        }
-        return null;
-    }
-
-    private static void resolveGboardIds(View decor) {
-        if (sIdsResolved || decor == null) return;
-        sIdsResolved = true;
-        try {
-            sHeaderVoiceId = decor.getResources().getIdentifier(
-                    "key_pos_header_voice", "id", MainHook.GBOARD_PKG);
-            sSpaceKeyId = decor.getResources().getIdentifier(
-                    "key_pos_space", "id", MainHook.GBOARD_PKG);
-            MainHook.logTrace(TAG + " resolved gboard ids voice=" + sHeaderVoiceId
-                    + " space=" + sSpaceKeyId);
-        } catch (Throwable ignored) {
-        }
-    }
-
-    private static View findLeafAt(View v, float winX, float winY, int depth) {
-        if (v == null || depth > 32 || v.getVisibility() != View.VISIBLE || !v.isShown()) {
-            return null;
-        }
-        int[] loc = new int[2];
-        v.getLocationInWindow(loc);
-        int left = loc[0];
-        int top = loc[1];
-        int right = left + v.getWidth();
-        int bottom = top + v.getHeight();
-        if (winX < left || winX > right || winY < top || winY > bottom) {
-            return null;
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = g.getChildCount() - 1; i >= 0; i--) {
-                View hit = findLeafAt(g.getChildAt(i), winX, winY, depth + 1);
-                if (hit != null) return hit;
+            if (method.equals(binding.recogGetTypeMethod)) {
+                return binding.fallbackTypeEnum;
             }
-        }
-        return v;
-    }
-
-    /**
-     * 从命中叶节点向上查最多 6 层，优先命中 Gboard 原生 {@code key_pos_header_voice}，
-     * 同时排除 HyperOS 底栏（{@code input_bottom_layout_*} 已由 {@code MiuiVoiceInputListener} 专属接管）。
-     */
-    private static String findMicLabelUpwards(View leaf, View decor, float density) {
-        float maxW = 140f * density;
-        float maxH = 110f * density;
-        View cur = leaf;
-        for (int step = 0; step < 6 && cur != null && cur != decor; step++) {
-            String entry = resEntryName(cur);
-            if (entry != null && entry.startsWith("input_bottom_layout")) {
+            if (method.equals(binding.recogStartMethod) && args != null && args.length == 3) {
+                session.start(args[2]);
                 return null;
             }
-            if (sHeaderVoiceId != 0 && cur.getId() == sHeaderVoiceId) {
-                return "key_pos_header_voice";
+            if (method.equals(binding.recogRetryBatchMethod) && args != null && args.length == 4) {
+                // 批量重试直接走实时会话或回调停止
+                session.start(args[3]);
+                return null;
             }
-            if (cur.getWidth() > 0 && cur.getWidth() <= maxW
-                    && cur.getHeight() > 0 && cur.getHeight() <= maxH) {
-                String label = voiceViewLabel(cur);
-                if (label != null) return label;
+            if (method.equals(binding.recogStopListeningMethod)) {
+                session.stopListening();
+                return null;
             }
-            if (!(cur.getParent() instanceof View)) break;
-            cur = (View) cur.getParent();
-        }
-        return null;
+            if (method.equals(binding.recogStopRecognitionMethod) || method.equals(binding.recogShutdownMethod)) {
+                session.cancel();
+                return null;
+            }
+            if (method.getReturnType() == byte[].class) {
+                return null;
+            }
+            return null;
+        };
+        return Proxy.newProxyInstance(cl, new Class<?>[]{binding.recognizerInterface}, handler);
     }
 
     /**
-     * 判定命中控件是否为 Gboard 空格键：
-     * 1) 优先精确命中 Gboard 原生资源 ID {@code key_pos_space}；
-     * 2) 其次匹配空格文案/资源名或底部居中横条几何特征（兼容多语言文案）。
+     * 单次语音识别会话：管理前台 AudioRecord、向豆包推送 PCM、回传 Gboard 原生 RecognizerCallback。
      */
-    private static boolean isSpacebarHit(View leaf, View decor, float winX, float winY, float density) {
-        int decorW = decor.getWidth();
-        int decorH = decor.getHeight();
-        if (decorW <= 0 || decorH <= 0) return false;
-        float maxKeyH = 95f * density;
-        View cur = leaf;
-        for (int step = 0; step < 6 && cur != null && cur != decor; step++) {
-            if (sSpaceKeyId != 0 && cur.getId() == sSpaceKeyId) {
+    private static final class ActiveSession {
+        final int sessionId;
+        final GboardVoiceBinding binding;
+        final HeadlessAsrProtocol.TextStreamTracker tracker = new HeadlessAsrProtocol.TextStreamTracker();
+        final ArrayDeque<byte[]> pendingFrames = new ArrayDeque<>();
+
+        volatile Object kmqCallback;
+        volatile boolean running = false;
+        volatile boolean recording = false;
+        volatile boolean hostStarted = false;
+        volatile boolean recognizingNotified = false;
+        volatile boolean finishedNotified = false;
+
+        Thread audioThread;
+        Runnable bindTimeoutTask;
+        Runnable stopGraceTask;
+
+        ActiveSession(int sessionId, GboardVoiceBinding binding) {
+            this.sessionId = sessionId;
+            this.binding = binding;
+        }
+
+        void start(Object kmq) {
+            ActiveSession prev = sCurrentSession;
+            if (prev != null && prev != this) {
+                prev.cancel();
+            }
+            sCurrentSession = this;
+            this.kmqCallback = kmq;
+            this.running = true;
+            this.recording = true;
+            this.hostStarted = false;
+            this.recognizingNotified = false;
+            this.finishedNotified = false;
+            tracker.reset();
+            synchronized (pendingFrames) {
+                pendingFrames.clear();
+            }
+
+            ensureIpc();
+            // 通知 Gboard 原生 UI 进入「启动成功 -> 正在聆听」状态（点亮麦克风光环）
+            invokeNoArg(kmq, binding.cbOnStartSuccess);
+            invokeNoArg(kmq, binding.cbOnListening);
+
+            // 立刻启动前台 AudioRecord 采集 PCM，避免等待豆包绑定期间吞掉前几个字
+            startAudioCapture();
+
+            // 复用已有豆包通道或静默广播唤醒豆包主进程
+            Messenger host = sHostMessenger;
+            if (host != null && sendStartToHost(host)) {
+                onHostBound(host);
+            } else {
+                sHostMessenger = null;
+                requestDoubaoBind(sessionId);
+                scheduleBindTimeout();
+            }
+        }
+
+        private void scheduleBindTimeout() {
+            cancelBindTimeout();
+            bindTimeoutTask = () -> {
+                if (!running || hostStarted) return;
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " bind timeout session=" + sessionId);
+                failAndClose(binding.errNetworkEnum);
+            };
+            sIpcHandler.postDelayed(bindTimeoutTask, BIND_TIMEOUT_MS);
+        }
+
+        private void cancelBindTimeout() {
+            Runnable r = bindTimeoutTask;
+            if (r != null && sIpcHandler != null) {
+                sIpcHandler.removeCallbacks(r);
+            }
+            bindTimeoutTask = null;
+        }
+
+        void onHostBound(Messenger host) {
+            if (!running) return;
+            cancelBindTimeout();
+            if (!hostStarted) {
+                if (!sendStartToHost(host)) {
+                    sHostMessenger = null;
+                    requestDoubaoBind(sessionId);
+                    scheduleBindTimeout();
+                    return;
+                }
+                hostStarted = true;
+            }
+            flushPendingFrames(host);
+            // 若绑定完成前用户已经点了停止，立刻发送 MSG_STOP
+            if (!recording) {
+                sendSimpleToHost(host, HeadlessAsrProtocol.MSG_STOP);
+            }
+        }
+
+        private boolean sendStartToHost(Messenger host) {
+            try {
+                Message m = Message.obtain(null, HeadlessAsrProtocol.MSG_START, sessionId, 0);
+                m.replyTo = sClientMessenger;
+                Bundle b = new Bundle();
+                b.putString(HeadlessAsrProtocol.EXTRA_CONTEXT_INFO, "");
+                m.setData(b);
+                host.send(m);
                 return true;
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " sendStartToHost err: " + t.getMessage());
+                return false;
             }
-            int w = cur.getWidth();
-            int h = cur.getHeight();
-            if (h > 0 && h <= maxKeyH && w >= h * 1.8f
-                    && w >= decorW * 0.24f && w <= decorW * 0.78f) {
-                String desc = str(cur.getContentDescription());
-                String entry = resEntryName(cur);
-                if (matchesAny(desc, SPACE_VIEW_MARKERS) || matchesAny(entry, SPACE_VIEW_MARKERS)) {
-                    return true;
-                }
-                int[] loc = new int[2];
-                cur.getLocationInWindow(loc);
-                float cx = loc[0] + w * 0.5f;
-                float cy = loc[1] + h * 0.5f;
-                if (cx >= decorW * 0.30f && cx <= decorW * 0.70f
-                        && cy >= decorH * 0.72f
-                        && voiceViewLabel(cur) == null) {
-                    return true;
-                }
+        }
+
+        private void sendAudioToHost(Messenger host, byte[] pcm, int len) {
+            try {
+                Message m = Message.obtain(null, HeadlessAsrProtocol.MSG_AUDIO, sessionId, 0);
+                Bundle b = new Bundle();
+                b.putByteArray(HeadlessAsrProtocol.EXTRA_PCM_BYTES, pcm);
+                b.putInt(HeadlessAsrProtocol.EXTRA_PCM_LEN, len);
+                b.putBoolean(HeadlessAsrProtocol.EXTRA_FORCE_VAD, false);
+                b.putBoolean(HeadlessAsrProtocol.EXTRA_TOUCH_UP, false);
+                m.setData(b);
+                host.send(m);
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " sendAudio err: " + t.getMessage());
+                sHostMessenger = null;
             }
-            if (!(cur.getParent() instanceof View)) break;
-            cur = (View) cur.getParent();
         }
-        return false;
-    }
 
-    // ------------------------------------------------------- mic entry (IME id)
-
-    private static void hookSwitchInputMethod() {
-        XC_MethodHook cb = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (!sEnabled || !sInterceptMic || sBridging) return;
-                if (param.args == null || param.args.length == 0) return;
-                if (!(param.args[0] instanceof String)) return;
-                String target = (String) param.args[0];
-                if (!isVoiceImeId(target)) return;
-                if (bridgeToDoubao("switchInputMethod:" + target)) {
-                    param.setResult(null);
-                }
+        private void sendSimpleToHost(Messenger host, int what) {
+            if (host == null) return;
+            try {
+                host.send(Message.obtain(null, what, sessionId, 0));
+            } catch (Throwable ignored) {
             }
-        };
-        try {
-            XposedHelpers.findAndHookMethod(
-                    InputMethodService.class, "switchInputMethod", String.class, cb);
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook switchInputMethod(String) err: " + t.getMessage());
         }
-        try {
-            XposedHelpers.findAndHookMethod(
-                    InputMethodService.class, "switchInputMethod",
-                    String.class, InputMethodSubtype.class, cb);
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook switchInputMethod(String,Subtype) err: " + t.getMessage());
-        }
-    }
 
-    private static boolean isVoiceImeId(String id) {
-        if (id == null || id.isEmpty()) return false;
-        String lower = id.toLowerCase(Locale.ROOT);
-        for (String marker : VOICE_IME_MARKERS) {
-            if (lower.contains(marker)) return true;
-        }
-        return false;
-    }
-
-    // ------------------------------------------------- mic entry (Intent launch)
-
-    private static void hookStartActivity() {
-        XC_MethodHook cb = new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (!sEnabled || !sInterceptMic) return;
-                if (param.args == null || param.args.length == 0) return;
-                if (!(param.args[0] instanceof Intent)) return;
-                Intent intent = (Intent) param.args[0];
-                if (!isVoiceIntent(intent)) return;
-                if (bridgeToDoubao("startActivity:" + intent.getAction())) {
-                    param.setResult(null);
+        private void flushPendingFrames(Messenger host) {
+            while (true) {
+                byte[] frame;
+                synchronized (pendingFrames) {
+                    frame = pendingFrames.pollFirst();
                 }
+                if (frame == null) break;
+                sendAudioToHost(host, frame, frame.length);
             }
-        };
-        try {
-            XposedHelpers.findAndHookMethod(ContextWrapper.class, "startActivity", Intent.class, cb);
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook ContextWrapper.startActivity err: " + t.getMessage());
         }
-        try {
-            XposedHelpers.findAndHookMethod(
-                    ContextWrapper.class, "startActivity", Intent.class, Bundle.class, cb);
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook ContextWrapper.startActivity(Bundle) err: " + t.getMessage());
-        }
-        try {
-            XposedHelpers.findAndHookMethod(Activity.class, "startActivity", Intent.class, cb);
-        } catch (Throwable ignored) {
-        }
-    }
 
-    private static boolean isVoiceIntent(Intent intent) {
-        String action = intent.getAction();
-        if (action == null) return false;
-        for (String a : VOICE_INTENT_ACTIONS) {
-            if (a.equals(action)) return true;
-        }
-        return false;
-    }
+        private void startAudioCapture() {
+            audioThread = new Thread(() -> {
+                AudioRecord recorder = openAudioRecord();
+                if (recorder == null) {
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " AudioRecord open failed session=" + sessionId);
+                    sIpcHandler.post(() -> failAndClose(binding.errAudioEnum));
+                    return;
+                }
+                byte[] buf = new byte[HeadlessAsrProtocol.FRAME_BYTES];
+                try {
+                    recorder.startRecording();
+                    while (running && recording) {
+                        int n = recorder.read(buf, 0, buf.length);
+                        if (n <= 0) {
+                            if (n < 0) break;
+                            continue;
+                        }
+                        int level = HeadlessAsrProtocol.computeSpeechLevel(buf, n);
+                        invokeIntArg(kmqCallback, binding.cbOnSpeechLevel, level);
+                        if (!recognizingNotified && level >= 20) {
+                            recognizingNotified = true;
+                            invokeNoArg(kmqCallback, binding.cbOnRecognizing);
+                        }
 
-    // ------------------------------------------- mic entry (standard View click)
-
-    private static void hookViewPerformClick() {
-        try {
-            XposedHelpers.findAndHookMethod(View.class, "performClick", new XC_MethodHook() {
-                @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
-                    if (!sEnabled || !sInterceptMic) return;
-                    if (!(param.thisObject instanceof View)) return;
-                    View v = (View) param.thisObject;
-                    String label = voiceViewLabel(v);
-                    if (label == null) return;
-                    if (!isInImeWindow(v)) return;
-                    if (bridgeToDoubao("performClick:" + label)) {
-                        param.setResult(Boolean.FALSE);
+                        byte[] copy = new byte[n];
+                        System.arraycopy(buf, 0, copy, 0, n);
+                        Messenger host = sHostMessenger;
+                        if (hostStarted && host != null) {
+                            sendAudioToHost(host, copy, n);
+                        } else {
+                            synchronized (pendingFrames) {
+                                while (pendingFrames.size() >= MAX_PENDING_PCM_FRAMES) {
+                                    pendingFrames.pollFirst();
+                                }
+                                pendingFrames.addLast(copy);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " audio loop err: " + t.getMessage());
+                } finally {
+                    try {
+                        recorder.stop();
+                    } catch (Throwable ignored) {
+                    }
+                    try {
+                        recorder.release();
+                    } catch (Throwable ignored) {
                     }
                 }
-            });
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook View.performClick err: " + t.getMessage());
+            }, "gboard-doubao-pcm-" + sessionId);
+            audioThread.start();
+        }
+
+        private AudioRecord openAudioRecord() {
+            int minBuf = AudioRecord.getMinBufferSize(
+                    HeadlessAsrProtocol.SAMPLE_RATE_HZ,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT);
+            if (minBuf <= 0) {
+                minBuf = HeadlessAsrProtocol.FRAME_BYTES * 4;
+            }
+            int bufSize = Math.max(minBuf * 2, HeadlessAsrProtocol.FRAME_BYTES * 8);
+            int[] sources = new int[]{
+                    MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                    MediaRecorder.AudioSource.MIC
+            };
+            for (int src : sources) {
+                try {
+                    AudioRecord ar = new AudioRecord(
+                            src,
+                            HeadlessAsrProtocol.SAMPLE_RATE_HZ,
+                            AudioFormat.CHANNEL_IN_MONO,
+                            AudioFormat.ENCODING_PCM_16BIT,
+                            bufSize);
+                    if (ar.getState() == AudioRecord.STATE_INITIALIZED) {
+                        return ar;
+                    }
+                    ar.release();
+                } catch (Throwable t) {
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " AudioRecord src=" + src + " err: " + t.getMessage());
+                }
+            }
+            return null;
+        }
+
+        void onDoubaoReady() {
+            if (!running) return;
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " Doubao engine ready session=" + sessionId);
+        }
+
+        void onDoubaoText(String text, boolean isFinish) {
+            if (!running) return;
+            HeadlessAsrProtocol.TextStreamTracker.Emission em = tracker.onDoubaoText(text, isFinish);
+            if (em == null) return;
+            emitToGboard(em);
+        }
+
+        private void emitToGboard(HeadlessAsrProtocol.TextStreamTracker.Emission em) {
+            Object kmq = kmqCallback;
+            if (kmq == null || em == null || em.text == null || em.text.isEmpty()) return;
+            if (!recognizingNotified) {
+                recognizingNotified = true;
+                invokeNoArg(kmq, binding.cbOnRecognizing);
+            }
+            Object proto = binding.buildTranscription(em.text, em.isFinal);
+            if (proto != null) {
+                invokeObjArg(kmq, binding.cbOnTranscription, proto);
+            }
+        }
+
+        void stopListening() {
+            if (!running) return;
+            recording = false;
+            interruptAudioThread();
+            Messenger host = sHostMessenger;
+            if (hostStarted && host != null) {
+                sendSimpleToHost(host, HeadlessAsrProtocol.MSG_STOP);
+                scheduleStopGraceTimeout();
+            } else {
+                finishNormally();
+            }
+        }
+
+        private void scheduleStopGraceTimeout() {
+            cancelStopGraceTimeout();
+            stopGraceTask = () -> {
+                if (running && !finishedNotified) {
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " stop grace timeout session=" + sessionId);
+                    finishNormally();
+                }
+            };
+            sIpcHandler.postDelayed(stopGraceTask, STOP_GRACE_MS);
+        }
+
+        private void cancelStopGraceTimeout() {
+            Runnable r = stopGraceTask;
+            if (r != null && sIpcHandler != null) {
+                sIpcHandler.removeCallbacks(r);
+            }
+            stopGraceTask = null;
+        }
+
+        void onDoubaoFinished() {
+            if (!running) return;
+            finishNormally();
+        }
+
+        void onDoubaoError(String errName, int code) {
+            if (!running) return;
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " Doubao error session=" + sessionId
+                    + " err=" + errName + " code=" + code);
+            // 若已经出过字，先把尾字落盘再结束，不要白白报错清掉
+            HeadlessAsrProtocol.TextStreamTracker.Emission tail = tracker.flushPendingAsFinal();
+            if (tail != null) {
+                emitToGboard(tail);
+            }
+            if (tracker.hasEmittedAny()) {
+                finishNormally();
+            } else {
+                failAndClose(binding.errNetworkEnum);
+            }
+        }
+
+        private void finishNormally() {
+            if (finishedNotified) return;
+            finishedNotified = true;
+            running = false;
+            recording = false;
+            cancelBindTimeout();
+            cancelStopGraceTimeout();
+            interruptAudioThread();
+
+            HeadlessAsrProtocol.TextStreamTracker.Emission tail = tracker.flushPendingAsFinal();
+            if (tail != null) {
+                emitToGboard(tail);
+            }
+            Object kmq = kmqCallback;
+            invokeNoArg(kmq, binding.cbOnStopListening);
+            invokeNoArg(kmq, binding.cbOnStopRecognition);
+            if (sCurrentSession == this) {
+                sCurrentSession = null;
+            }
+        }
+
+        private void failAndClose(Object errEnum) {
+            if (finishedNotified) return;
+            finishedNotified = true;
+            running = false;
+            recording = false;
+            cancelBindTimeout();
+            cancelStopGraceTimeout();
+            interruptAudioThread();
+            Object kmq = kmqCallback;
+            if (errEnum != null && binding.cbOnError != null) {
+                invokeObjArg(kmq, binding.cbOnError, errEnum);
+            } else {
+                invokeNoArg(kmq, binding.cbOnStartFailure);
+            }
+            invokeNoArg(kmq, binding.cbOnStopRecognition);
+            if (sCurrentSession == this) {
+                sCurrentSession = null;
+            }
+        }
+
+        void cancel() {
+            boolean wasRunning = running;
+            running = false;
+            recording = false;
+            finishedNotified = true;
+            cancelBindTimeout();
+            cancelStopGraceTimeout();
+            interruptAudioThread();
+            if (wasRunning && hostStarted) {
+                sendSimpleToHost(sHostMessenger, HeadlessAsrProtocol.MSG_CANCEL);
+            }
+            synchronized (pendingFrames) {
+                pendingFrames.clear();
+            }
+            if (sCurrentSession == this) {
+                sCurrentSession = null;
+            }
+        }
+
+        private void interruptAudioThread() {
+            Thread t = audioThread;
+            if (t != null && t != Thread.currentThread()) {
+                t.interrupt();
+            }
         }
     }
 
-    private static String voiceViewLabel(View v) {
-        String desc = str(v.getContentDescription());
-        String entry = resEntryName(v);
-        String hit = matchVoiceMarker(desc);
-        if (hit == null) hit = matchVoiceMarker(entry);
-        if (hit == null) return null;
-        return (entry != null) ? entry : hit;
+    private static void invokeNoArg(Object target, Method m) {
+        if (target == null || m == null) return;
+        try {
+            m.invoke(target);
+        } catch (Throwable t) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " invoke " + m.getName() + " err: " + t.getMessage());
+        }
     }
 
-    private static String resEntryName(View v) {
+    private static void invokeIntArg(Object target, Method m, int val) {
+        if (target == null || m == null) return;
         try {
-            int id = v.getId();
-            if (id != View.NO_ID) {
-                return v.getResources().getResourceEntryName(id);
-            }
+            m.invoke(target, val);
         } catch (Throwable ignored) {
         }
-        return null;
     }
 
-    private static String matchVoiceMarker(String s) {
-        if (s == null || s.isEmpty()) return null;
-        String lower = s.toLowerCase(Locale.ROOT);
-        for (String marker : VOICE_VIEW_MARKERS) {
-            if (marker.equals(" mic") || marker.equals("mic ")) {
-                if (lower.endsWith(" mic") || lower.startsWith("mic ")) return marker;
-                continue;
-            }
-            if (lower.contains(marker)) return marker;
-        }
-        return null;
-    }
-
-    private static boolean matchesAny(String s, String[] markers) {
-        if (s == null || s.isEmpty()) return false;
-        String lower = s.toLowerCase(Locale.ROOT);
-        for (String m : markers) {
-            if (lower.contains(m)) return true;
-        }
-        return false;
-    }
-
-    private static View currentImeDecorView() {
-        InputMethodService svc = sServiceRef.get();
-        if (svc == null) return null;
+    private static void invokeObjArg(Object target, Method m, Object arg) {
+        if (target == null || m == null) return;
         try {
-            if (svc.getWindow() == null || svc.getWindow().getWindow() == null) return null;
-            return svc.getWindow().getWindow().getDecorView();
+            m.invoke(target, arg);
+        } catch (Throwable t) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " invoke " + m.getName() + " err: " + t.getMessage());
+        }
+    }
+
+    /**
+     * 运行期经签名验真的 Gboard 语音引擎接口集合。
+     */
+    private static final class GboardVoiceBinding {
+        Class<?> facilitatorClass;
+        Method getTypeMethod;         // kki.b(kmy) -> kmr
+        Method getRecognizerMethod;   // kki.c(kmy) -> kms
+
+        Class<?> recognizerInterface; // kms
+        Method recogGetTypeMethod;    // kms.a() -> kmr
+        Method recogStartMethod;      // kms.l(kmy, klw, kmq)
+        Method recogRetryBatchMethod; // kms.k(byte[], kmy, klw, kmq)
+        Method recogStopListeningMethod; // kms.g(sbi)
+        Method recogStopRecognitionMethod; // kms.h()
+        Method recogShutdownMethod;   // kms.e()
+
+        Class<?> callbackInterface;   // kmq
+        Method cbOnListening;         // a()
+        Method cbOnError;             // b(kmp)
+        Method cbOnRecognizing;       // d()
+        Method cbOnSpeechLevel;       // e(int)
+        Method cbOnStartFailure;      // f()
+        Method cbOnStartSuccess;      // g()
+        Method cbOnStopListening;     // h()
+        Method cbOnStopRecognition;   // i()
+        Method cbOnTranscription;     // j(aaks)
+
+        Object fallbackTypeEnum;      // kmr.b (FALLBACK_ON_DEVICE)
+        Object errAudioEnum;          // kmp.a (AUDIO)
+        Object errNetworkEnum;        // kmp.b (NETWORK)
+
+        // VoiceTranscription (aaks) & TranscriptionPart (aakw) 反射构造器
+        Constructor<?> aaksCtor;
+        Method aaksEnsureMutable;     // aaks.b()
+        Field aaksListField;          // aaks.b (List<aakw>)
+        Constructor<?> aakwCtor;
+        Field aakwBitmaskField;       // aakw.b (int)
+        Field aakwTextField;          // aakw.c (String)
+        Field aakwIsFinalField;       // aakw.d (boolean)
+
+        Object buildTranscription(String text, boolean isFinal) {
+            try {
+                Object part = aakwCtor.newInstance();
+                if (aakwBitmaskField != null) {
+                    aakwBitmaskField.setInt(part, 3); // bit0=text, bit1=isFinal
+                }
+                aakwTextField.set(part, text);
+                aakwIsFinalField.setBoolean(part, isFinal);
+
+                Object container = aaksCtor.newInstance();
+                aaksEnsureMutable.invoke(container);
+                @SuppressWarnings("unchecked")
+                List<Object> list = (List<Object>) aaksListField.get(container);
+                if (list == null) return null;
+                list.add(part);
+                return container;
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " buildTranscription err: " + t);
+                return null;
+            }
+        }
+
+        String describe() {
+            return facilitatorClass.getName() + "." + getRecognizerMethod.getName()
+                    + " -> " + recognizerInterface.getName()
+                    + " cb=" + callbackInterface.getName()
+                    + " proto=" + aaksCtor.getDeclaringClass().getName()
+                    + "/" + aakwCtor.getDeclaringClass().getName();
+        }
+    }
+
+    private static GboardVoiceBinding resolveBinding(ClassLoader cl) {
+        try {
+            Class<?> facCls = XposedHelpers.findClass(FACILITATOR_CANDIDATE, cl);
+            if (facCls == null) return null;
+
+            GboardVoiceBinding b = new GboardVoiceBinding();
+            b.facilitatorClass = facCls;
+
+            // 在 kki 上按签名找 start(kmy, klw, kmq)、c(kmy)->kms、b(kmy)->kmr
+            Method startInternal = null;
+            for (Method m : facCls.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if (!Modifier.isStatic(m.getModifiers())
+                        && m.getReturnType() == void.class
+                        && pt.length == 3
+                        && pt[2].isInterface()) {
+                    startInternal = m;
+                    break;
+                }
+            }
+            if (startInternal == null) return null;
+            Class<?> kmyCls = startInternal.getParameterTypes()[0];
+            Class<?> klwCls = startInternal.getParameterTypes()[1];
+            Class<?> kmqCls = startInternal.getParameterTypes()[2];
+            b.callbackInterface = kmqCls;
+
+            for (Method m : facCls.getDeclaredMethods()) {
+                if (Modifier.isStatic(m.getModifiers())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 1 && pt[0] == kmyCls) {
+                    Class<?> rt = m.getReturnType();
+                    if (rt.isInterface()) {
+                        b.getRecognizerMethod = m;
+                        b.recognizerInterface = rt;
+                    } else if (!rt.isPrimitive() && rt != Object.class && rt != String.class) {
+                        b.getTypeMethod = m;
+                    }
+                }
+            }
+            if (b.getRecognizerMethod == null || b.recognizerInterface == null) return null;
+
+            // 校验 kms 接口方法
+            for (Method m : b.recognizerInterface.getMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 0 && m.getReturnType() != void.class && m.getReturnType() != byte[].class) {
+                    b.recogGetTypeMethod = m;
+                } else if (pt.length == 3 && pt[0] == kmyCls && pt[1] == klwCls && pt[2] == kmqCls) {
+                    b.recogStartMethod = m;
+                } else if (pt.length == 4 && pt[0] == byte[].class && pt[1] == kmyCls && pt[2] == klwCls && pt[3] == kmqCls) {
+                    b.recogRetryBatchMethod = m;
+                } else if (pt.length == 1 && m.getReturnType() == void.class) {
+                    b.recogStopListeningMethod = m;
+                } else if (pt.length == 0 && m.getReturnType() == void.class) {
+                    if ("h".equals(m.getName())) {
+                        b.recogStopRecognitionMethod = m;
+                    } else if ("e".equals(m.getName())) {
+                        b.recogShutdownMethod = m;
+                    }
+                }
+            }
+            if (b.recogStartMethod == null || b.recogGetTypeMethod == null) return null;
+
+            // 解析 kmr.b (FALLBACK_ON_DEVICE)
+            Class<?> kmrCls = b.recogGetTypeMethod.getReturnType();
+            b.fallbackTypeEnum = resolvePseudoEnumField(kmrCls, "b");
+            if (b.fallbackTypeEnum == null) {
+                b.fallbackTypeEnum = resolveFirstStaticOfType(kmrCls);
+            }
+
+            // 解析 kmq 接口的 10 个回调方法
+            b.cbOnListening = findDeclaredNoArg(kmqCls, "a");
+            b.cbOnRecognizing = findDeclaredNoArg(kmqCls, "d");
+            b.cbOnStartFailure = findDeclaredNoArg(kmqCls, "f");
+            b.cbOnStartSuccess = findDeclaredNoArg(kmqCls, "g");
+            b.cbOnStopListening = findDeclaredNoArg(kmqCls, "h");
+            b.cbOnStopRecognition = findDeclaredNoArg(kmqCls, "i");
+            for (Method m : kmqCls.getDeclaredMethods()) {
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 1 && pt[0] == int.class) {
+                    b.cbOnSpeechLevel = m;
+                } else if (pt.length == 1 && "b".equals(m.getName())) {
+                    b.cbOnError = m;
+                    Class<?> kmpCls = pt[0];
+                    b.errAudioEnum = resolvePseudoEnumField(kmpCls, "a");
+                    b.errNetworkEnum = resolvePseudoEnumField(kmpCls, "b");
+                } else if (pt.length == 1 && "j".equals(m.getName())) {
+                    b.cbOnTranscription = m;
+                }
+            }
+            if (b.cbOnTranscription == null || b.cbOnStartSuccess == null || b.cbOnListening == null) {
+                return null;
+            }
+
+            // 解析 aaks 和 aakw 构造器与字段
+            Class<?> aaksCls = b.cbOnTranscription.getParameterTypes()[0];
+            b.aaksCtor = aaksCls.getDeclaredConstructor();
+            b.aaksCtor.setAccessible(true);
+            b.aaksEnsureMutable = aaksCls.getDeclaredMethod("b");
+            b.aaksEnsureMutable.setAccessible(true);
+            for (Field f : aaksCls.getDeclaredFields()) {
+                if (!Modifier.isStatic(f.getModifiers()) && List.class.isAssignableFrom(f.getType())) {
+                    f.setAccessible(true);
+                    b.aaksListField = f;
+                    break;
+                }
+            }
+            if (b.aaksListField == null) return null;
+
+            Class<?> aakwCls = XposedHelpers.findClass("aakw", cl);
+            if (aakwCls == null) return null;
+            b.aakwCtor = aakwCls.getDeclaredConstructor();
+            b.aakwCtor.setAccessible(true);
+            b.aakwBitmaskField = aakwCls.getDeclaredField("b");
+            b.aakwBitmaskField.setAccessible(true);
+            b.aakwTextField = aakwCls.getDeclaredField("c");
+            b.aakwTextField.setAccessible(true);
+            b.aakwIsFinalField = aakwCls.getDeclaredField("d");
+            b.aakwIsFinalField.setAccessible(true);
+
+            // 启动前自检构造一次 aaks，确保零运行时反射惊喜
+            if (b.buildTranscription("ok", true) == null) return null;
+            return b;
+        } catch (Throwable t) {
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " resolveBinding err: " + t);
+            return null;
+        }
+    }
+
+    private static Method findDeclaredNoArg(Class<?> cls, String name) {
+        try {
+            Method m = cls.getDeclaredMethod(name);
+            m.setAccessible(true);
+            return m;
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private static boolean isInImeWindow(View v) {
-        View decor = currentImeDecorView();
-        return decor != null && v.getRootView() == decor;
-    }
-
-    // -------------------------------------------- HyperOS bottom bar voice key
-
-    private static void hookHyperBottomBarVoice(ClassLoader cl) {
+    private static Object resolvePseudoEnumField(Class<?> cls, String fieldName) {
         try {
-            Class<?> injector = Class.forName(
-                    "android.inputmethodservice.InputMethodServiceInjector", false, cl);
-            Field loaderField = injector.getDeclaredField("sClassLoader");
-            loaderField.setAccessible(true);
-            sPluginLoaderField = loaderField;
-
-            Method reflectMethod = injector.getDeclaredMethod(
-                    "reflectModule", String.class, String.class, Class[].class, Object[].class);
-            // 仅在 afterHookedMethod 挂钩，且 initialize=false，绝不抢在 XGboard ImeUnlockHook 之前触发 <clinit>
-            XposedBridge.hookMethod(reflectMethod, new XC_MethodHook() {
-                @Override
-                protected void afterHookedMethod(MethodHookParam param) {
-                    if (param.args == null || param.args.length == 0) return;
-                    if (!MIUI_BOTTOM_MANAGER.equals(param.args[0])) return;
-                    tryHookBottomBarVoice();
-                }
-            });
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hyper bottom bar unavailable: " + t.getMessage());
-        }
-    }
-
-    private static synchronized void tryHookBottomBarVoice() {
-        if (sBottomBarVoiceHooked) return;
-        Field loaderField = sPluginLoaderField;
-        if (loaderField == null) return;
-        try {
-            ClassLoader pluginCl = (ClassLoader) loaderField.get(null);
-            if (pluginCl == null) return;
-            boolean hooked = false;
-
-            Class<?> listener = Class.forName(
-                    "com.miui.inputmethod.InputMethodBottomManager$MiuiVoiceInputListener",
-                    false, pluginCl);
-            for (Method m : listener.getDeclaredMethods()) {
-                if (!"onClick".equals(m.getName())) continue;
-                m.setAccessible(true);
-                XposedBridge.hookMethod(m, hyperVoiceCallback("bottomBar.onClick"));
-                hooked = true;
+            Field f = cls.getDeclaredField(fieldName);
+            if (Modifier.isStatic(f.getModifiers()) && f.getType() == cls) {
+                f.setAccessible(true);
+                return f.get(null);
             }
-
-            Class<?> mgr = Class.forName(MIUI_BOTTOM_MANAGER, false, pluginCl);
-            for (Method m : mgr.getDeclaredMethods()) {
-                if (!"voiceInput".equals(m.getName())) continue;
-                m.setAccessible(true);
-                XposedBridge.hookMethod(m, hyperVoiceCallback("bottomBar.voiceInput"));
-                hooked = true;
-            }
-
-            if (hooked) {
-                sBottomBarVoiceHooked = true;
-                MainHook.logTrace(TAG + " hyper bottom voice hooked");
-            }
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " hook bottom voice err: " + t.getMessage());
-        }
-    }
-
-    private static XC_MethodHook hyperVoiceCallback(final String source) {
-        return new XC_MethodHook() {
-            @Override
-            protected void beforeHookedMethod(MethodHookParam param) {
-                if (!sEnabled || !sInterceptHyperBar) return;
-                if (!sBridging && bridgeToDoubao(source)) {
-                    param.setResult(null);
-                }
-            }
-        };
-    }
-
-    // ------------------------------------------------------------------ bridge
-
-    private static boolean bridgeToDoubao(String trigger) {
-        if (sBridging) return false;
-        InputMethodService svc = sServiceRef.get();
-        if (svc == null) return false;
-
-        long now = SystemClock.uptimeMillis();
-        if (now - sLastBridgeMs < BRIDGE_DEBOUNCE_MS) return false;
-
-        String gboardId = null;
-        String doubaoId = null;
-        try {
-            InputMethodManager imm = (InputMethodManager) svc.getSystemService(
-                    Context.INPUT_METHOD_SERVICE);
-            if (imm == null) return false;
-            List<InputMethodInfo> enabled = imm.getEnabledInputMethodList();
-            if (enabled != null) {
-                for (InputMethodInfo info : enabled) {
-                    String pkg = info.getPackageName();
-                    if (MainHook.GBOARD_PKG.equals(pkg)) {
-                        if (gboardId == null) gboardId = info.getId();
-                    } else if (MainHook.TARGET_PKG.equals(pkg)) {
-                        doubaoId = info.getId();
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " resolve ime err: " + t.getMessage());
-            return false;
-        }
-
-        if (doubaoId == null) {
-            if (!sMissingDoubaoLogged) {
-                sMissingDoubaoLogged = true;
-                MainHook.logTrace(TAG + " doubao IME not enabled, passthrough");
-            }
-            return false;
-        }
-        if (gboardId == null) {
-            if (!sMissingGboardIdLogged) {
-                sMissingGboardIdLogged = true;
-                MainHook.logTrace(TAG + " gboard IME id unresolved, passthrough");
-            }
-            return false;
-        }
-
-        final String token = Long.toHexString(now) + "-" + (++sTokenSeq);
-        final String returnId = gboardId;
-        final String src = trigger;
-
-        // 主通道：直发显式前台广播给豆包进程（不受 Android 11+ ConfigProvider 包可见性限制）
-        sendArmBroadcast(svc, returnId, src, token);
-
-        // 辅通道：尽力写入 ConfigProvider（在包可见放开时作为冷启动备份，失败不阻断）
-        try {
-            Bundle req = new Bundle();
-            req.putString(ConfigProvider.EXTRA_RETURN_IME_ID, returnId);
-            req.putString(ConfigProvider.EXTRA_TRIGGER_SOURCE, src);
-            svc.getContentResolver().call(
-                    ConfigProvider.CONTENT_URI, ConfigProvider.METHOD_ARM_VOICE_RELAY, null, req);
         } catch (Throwable ignored) {
         }
-
-        sLastBridgeMs = now;
-        sBridging = true;
-        try {
-            svc.switchInputMethod(doubaoId);
-            MainHook.logTrace(TAG + " bridged to doubao via " + src
-                    + " token=" + token + " return=" + returnId);
-            // 若豆包此前未驻留进程，220ms 后补发一次同 token 前台广播供刚启动的接收器消费
-            final Context appCtx = svc.getApplicationContext();
-            MAIN.postDelayed(() -> sendArmBroadcast(appCtx, returnId, src, token),
-                    COLD_START_REPLAY_DELAY_MS);
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " switch to doubao err: " + t.getMessage());
-            return false;
-        } finally {
-            sBridging = false;
-        }
-        return true;
+        return null;
     }
 
-    private static void sendArmBroadcast(Context ctx, String returnImeId, String trigger, String token) {
-        if (ctx == null) return;
+    private static Object resolveFirstStaticOfType(Class<?> cls) {
         try {
-            Intent i = new Intent(MainHook.ACTION_VOICE_RELAY_ARM);
-            i.setPackage(MainHook.TARGET_PKG);
-            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            i.putExtra(ConfigProvider.EXTRA_RETURN_IME_ID, returnImeId);
-            i.putExtra(ConfigProvider.EXTRA_TRIGGER_SOURCE, trigger);
-            i.putExtra("relay_token", token);
-            ctx.sendBroadcast(i);
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " sendArmBroadcast err: " + t.getMessage());
+            for (Field f : cls.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers()) && f.getType() == cls) {
+                    f.setAccessible(true);
+                    Object v = f.get(null);
+                    if (v != null) return v;
+                }
+            }
+        } catch (Throwable ignored) {
         }
-    }
-
-    private static String str(CharSequence cs) {
-        return cs == null ? null : cs.toString();
+        return null;
     }
 }

@@ -222,7 +222,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         HyperBottomBarController.installHooks(lpparam.classLoader);
         KeyboardPaddingAndGestureController.installHooks();
         HiddenConfigHook.installHooks(lpparam.classLoader);
-        DoubaoVoiceRelayController.installHooks(lpparam.classLoader);
+        DoubaoHeadlessAsrHost.installHooks(lpparam.classLoader);
     }
 
     private void hookApplication(ClassLoader cl) {
@@ -235,7 +235,9 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                         protected void afterHookedMethod(MethodHookParam param) {
                             Context ctx = (Context) param.thisObject;
                             if (ctx != null) {
-                                initContext(ctx.getApplicationContext());
+                                Context appCtx = ctx.getApplicationContext();
+                                initContext(appCtx);
+                                DoubaoHeadlessAsrHost.registerDynamicReceiver(appCtx);
                                 if (needsSkinOverlay()) {
                                     ensureAssetOverlay(ctx.getAssets(), "App.onCreate");
                                 }
