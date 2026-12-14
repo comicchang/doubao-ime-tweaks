@@ -101,17 +101,7 @@ private static volatile boolean sOrganizingHint = true;
                 XposedBridge.log(MainHook.TAG + ": " + TAG + " sscronet loaded via default loader");
             } catch (Throwable t) {
                 XposedBridge.log(MainHook.TAG + ": " + TAG + " sscronet load err: " + t);
-            }
-            try {
-                // 进程内发布全局 cronet 引擎槽（libttnet_publish.so 的 JNI_OnLoad 执行
-                // dlopen+Cronet_Engine_Create+flag 清零+StartWithParams 序列），
-                // 使 SAMICore initEngine 的 CanStartWithParams 命中 -> 进程内直跑（不依赖豆包进程）
-                System.loadLibrary("ttnet_publish");
-                XposedBridge.log(MainHook.TAG + ": " + TAG + " ttnet_publish loaded");
-            } catch (Throwable t) {
-                XposedBridge.log(MainHook.TAG + ": " + TAG + " ttnet_publish load err: " + t);
-            }
-            try {
+            }            try {
                 if (sEnabled && sInProcess) {
                     StandaloneSamiBridge.ensureReady(sAppContext, cl, moduleApkPath);
                 }
@@ -257,8 +247,7 @@ private static volatile boolean sOrganizingHint = true;
             sSamiXttToken = xsp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
             sOrganizingHint = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT, true);
             sDirectCommit = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, true);
-            // 攻坚验证态：进程内引擎强制开启（用户裁定拒绝跨进程形态）
-            sInProcess = true;
+            sInProcess = false;
             if (sSamiDid == null || sSamiDid.isEmpty() || sSamiIid == null || sSamiIid.isEmpty()) {
                 loadSamiFromFile();
             }
