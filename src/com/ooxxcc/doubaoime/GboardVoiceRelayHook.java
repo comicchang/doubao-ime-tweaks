@@ -49,7 +49,7 @@ public final class GboardVoiceRelayHook {
     private static final String FACILITATOR_CANDIDATE = "kki";
 
     private static final long BIND_TIMEOUT_MS = 2500L;
-    private static final long STOP_GRACE_MS = 3800L;
+    private static final long STOP_GRACE_MS = 8500L;
     private static final int MAX_PENDING_PCM_FRAMES = 150; // ~6 秒预缓冲，防冷启丢首字
 
     private static volatile boolean sEnabled = false;
@@ -246,6 +246,16 @@ public final class GboardVoiceRelayHook {
                     Bundle d = msg.getData();
                     String errName = (d != null) ? d.getString(HeadlessAsrProtocol.EXTRA_ERROR_NAME, "ERROR") : "ERROR";
                     session.onDoubaoError(errName, msg.arg2);
+                }
+                return true;
+            case HeadlessAsrProtocol.MSG_ORGANIZE:
+                if (session != null && session.sessionId == sessionId) {
+                    Bundle d = msg.getData();
+                    String event = (d != null) ? d.getString(HeadlessAsrProtocol.EXTRA_ORGANIZE_EVENT, "") : "";
+                    String content = (d != null) ? d.getString(HeadlessAsrProtocol.EXTRA_ORGANIZE_CONTENT, "") : "";
+                    boolean noRewrite = (msg.arg2 == 1)
+                            || (d != null && d.getBoolean(HeadlessAsrProtocol.EXTRA_NO_REWRITE, false));
+                    session.onDoubaoOrganize(event, content, noRewrite);
                 }
                 return true;
             default:
@@ -600,6 +610,14 @@ public final class GboardVoiceRelayHook {
         void onDoubaoText(String text, boolean isFinish) {
             if (!running) return;
             HeadlessAsrProtocol.TextStreamTracker.Emission em = tracker.onDoubaoText(text, isFinish);
+            if (em == null) return;
+            emitToGboard(em);
+        }
+
+        void onDoubaoOrganize(String event, String content, boolean noRewrite) {
+            if (!running) return;
+            HeadlessAsrProtocol.TextStreamTracker.Emission em =
+                    tracker.onOrganizeEvent(event, content, noRewrite);
             if (em == null) return;
             emitToGboard(em);
         }

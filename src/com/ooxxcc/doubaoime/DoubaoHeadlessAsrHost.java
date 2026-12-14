@@ -24,6 +24,8 @@ import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
+import org.json.JSONObject;
+
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -50,7 +52,7 @@ public final class DoubaoHeadlessAsrHost {
     private static final String IASR_STARTINFO_CLASS = "com.bytedance.android.input.common.asr.api.IAsr$c";
     private static final String IASR_TYPE_CLASS = "com.bytedance.android.input.common.asr.api.IAsr$Type";
     private static final String IASR_TYPEMODE_CLASS = "com.bytedance.android.input.common.asr.api.IAsr$TypeMode";
-    private static final long STOP_FINISH_TIMEOUT_MS = 3500L;
+    private static final long STOP_FINISH_TIMEOUT_MS = 8000L;
 
     private static volatile ClassLoader sClassLoader;
     private static volatile HandlerThread sWorkerThread;
@@ -565,7 +567,20 @@ public final class DoubaoHeadlessAsrHost {
                 boolean isFinish = Boolean.TRUE.equals(args[1]);
                 boolean isVad = Boolean.TRUE.equals(args[3]);
                 boolean isOffline = Boolean.TRUE.equals(args[4]);
+                if (isFinish || isOffline) {
+                    MainHook.logTrace(TAG + " onText session=" + sessionId
+                            + " len=" + text.length()
+                            + " finish=" + isFinish
+                            + " vad=" + isVad
+                            + " offline=" + isOffline);
+                }
                 sendText(client, sessionId, text, isFinish, isVad, isOffline);
+            } else if ("g".equals(name) && args != null && args.length >= 3) {
+                // onOrganize(event, dataJson, errStr, firstPktLatency, latency) — deep_text_format_v2 AI 润色/去口水词
+                String event = (args[0] instanceof String) ? (String) args[0] : "";
+                String dataJson = (args[1] instanceof String) ? (String) args[1] : "";
+                String errStr = (args[2] instanceof String) ? (String) args[2] : null;
+                handleOrganizeCallback(client, sessionId, event, dataJson, errStr);
             } else if ("k".equals(name)) {
                 // onFinished()
                 MainHook.logTrace(TAG + " onFinished session=" + sessionId);
@@ -603,6 +618,52 @@ public final class DoubaoHeadlessAsrHost {
             b.putString(HeadlessAsrProtocol.EXTRA_TEXT, text != null ? text : "");
             b.putBoolean(HeadlessAsrProtocol.EXTRA_IS_VAD, isVad);
             b.putBoolean(HeadlessAsrProtocol.EXTRA_IS_OFFLINE, isOffline);
+            m.setData(b);
+            client.send(m);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void handleOrganizeCallback(
+            Messenger client, int sessionId, String event, String dataJson, String errStr) {
+        if (errStr != null && !errStr.isEmpty()) {
+            MainHook.logTrace(TAG + " onOrganize err session=" + sessionId
+                    + " event=" + event + " err=" + errStr);
+            sendOrganize(client, sessionId, "scene.error", "", true);
+            return;
+        }
+        String content = "";
+        boolean noRewrite = false;
+        if (dataJson != null && !dataJson.isEmpty()) {
+            try {
+                JSONObject obj = new JSONObject(dataJson);
+                content = obj.optString("content", "");
+                if (obj.has("no_rewrite") && !obj.isNull("no_rewrite")) {
+                    noRewrite = obj.optBoolean("no_rewrite", false);
+                }
+            } catch (Throwable t) {
+                MainHook.logTrace(TAG + " parse organize json err: " + t.getMessage());
+            }
+        }
+        if ("scene.completed".equals(event) || "scene.error".equals(event) || "abort".equals(event)
+                || noRewrite) {
+            MainHook.logTrace(TAG + " onOrganize session=" + sessionId
+                    + " event=" + event
+                    + " len=" + content.length()
+                    + " noRewrite=" + noRewrite);
+        }
+        sendOrganize(client, sessionId, event, content, noRewrite);
+    }
+
+    private static void sendOrganize(
+            Messenger client, int sessionId, String event, String content, boolean noRewrite) {
+        if (client == null) return;
+        try {
+            Message m = Message.obtain(null, HeadlessAsrProtocol.MSG_ORGANIZE, sessionId, noRewrite ? 1 : 0);
+            Bundle b = new Bundle();
+            b.putString(HeadlessAsrProtocol.EXTRA_ORGANIZE_EVENT, event != null ? event : "");
+            b.putString(HeadlessAsrProtocol.EXTRA_ORGANIZE_CONTENT, content != null ? content : "");
+            b.putBoolean(HeadlessAsrProtocol.EXTRA_NO_REWRITE, noRewrite);
             m.setData(b);
             client.send(m);
         } catch (Throwable ignored) {
