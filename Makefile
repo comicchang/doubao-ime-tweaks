@@ -16,13 +16,15 @@ test-java:
 		src/com/ooxxcc/doubaoime/SpacebarVoiceGesture.java \
 		src/com/ooxxcc/doubaoime/HeadlessAsrProtocol.java \
 		src/com/ooxxcc/doubaoime/ScaledTouchGeometry.java \
+		src/com/ooxxcc/doubaoime/EvaPalette.java \
 		tests/SkinXmlPatcherTest.java \
 		tests/HiddenConfigSpecTest.java \
 		tests/SwipeAndCacheTest.java \
 		tests/VoiceRelayStateTest.java \
 		tests/SpacebarVoiceGestureTest.java \
 		tests/HeadlessAsrProtocolTest.java \
-		tests/ScaledTouchGeometryTest.java
+		tests/ScaledTouchGeometryTest.java \
+		tests/EvaPaletteTest.java
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SkinXmlPatcherTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HiddenConfigSpecTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SwipeAndCacheTest
@@ -30,6 +32,7 @@ test-java:
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SpacebarVoiceGestureTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HeadlessAsrProtocolTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.ScaledTouchGeometryTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.EvaPaletteTest
 
 test-unit:
 	python3 -m unittest discover -s tests -p "test_*.py" -v
