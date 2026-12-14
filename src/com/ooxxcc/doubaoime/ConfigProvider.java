@@ -101,6 +101,12 @@ public class ConfigProvider extends ContentProvider {
                         SpacebarVoiceGesture.DEFAULT_HOLD_MS)));
         out.putBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN,
                 sp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true));
+        out.putString(MainHook.KEY_SAMI_DEVICE_ID,
+                sp.getString(MainHook.KEY_SAMI_DEVICE_ID, ""));
+        out.putString(MainHook.KEY_SAMI_INSTALL_ID,
+                sp.getString(MainHook.KEY_SAMI_INSTALL_ID, ""));
+        out.putString(MainHook.KEY_SAMI_X_TT_TOKEN,
+                sp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, ""));
         return out;
     }
 

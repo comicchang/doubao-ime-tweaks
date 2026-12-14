@@ -19,9 +19,16 @@ import android.widget.EditText;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+
+import com.ooxxcc.evaui.EvaTelemetryViews.AlertPlateView;
+import com.ooxxcc.evaui.EvaTelemetryViews.HexFieldView;
+import com.ooxxcc.evaui.EvaTelemetryViews.MagiTriadView;
+import com.ooxxcc.evaui.EvaTelemetryViews.SegmentedMeterView;
+import com.ooxxcc.evaui.EvaUi;
 
 import org.json.JSONObject;
 
@@ -75,6 +82,9 @@ public class ConfigActivity extends Activity {
     private boolean mGboardRelaySpaceLongPress = true;
     private int mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.DEFAULT_HOLD_MS;
     private boolean mGboardRelayAutoReturn = true;
+    private String mSamiDid = "";
+    private String mSamiIid = "";
+    private String mSamiXttToken = "";
 
     // 隐藏配置覆写表（仅存非 __DEFAULT__ 的键）
     private final LinkedHashMap<String, String> mHiddenOverrides = new LinkedHashMap<>();
@@ -330,6 +340,8 @@ public class ConfigActivity extends Activity {
             return;
         }
 
+        renderMagiCommandPanel();
+
         if (mCurrentPage == HiddenConfigSpec.PAGE_STATUS) {
             renderStatusPage();
             return;
@@ -350,6 +362,75 @@ public class ConfigActivity extends Activity {
 
         List<HiddenConfigSpec.Option> pageOptions = HiddenConfigSpec.optionsForPage(mCurrentPage);
         renderGroupedOptions(pageOptions);
+    }
+
+    /** MAGI-01 指挥面板：IME/GBOARD/SAMI 三节点共识 + 六分区热力六角格 + 覆写覆盖率/顶栏缩放仪表。 */
+    private void renderMagiCommandPanel() {
+        mContentContainer.addView(ui.sectionHeader("指挥面板", "MAGI-01.CMD"));
+        LinearLayout card = ui.card(ui.green);
+
+        boolean samiBundled = StandaloneSamiBridge.resolveNativeLibDir(this, getApplicationInfo().sourceDir) != null;
+        MagiTriadView triad = ui.magiTriad(
+                new String[]{"IME", "GBOARD", "SAMI"},
+                new int[]{
+                        MagiTriadView.STATE_ONLINE,
+                        mGboardRelayEnable ? MagiTriadView.STATE_ONLINE : MagiTriadView.STATE_OFFLINE,
+                        samiBundled ? MagiTriadView.STATE_ONLINE : MagiTriadView.STATE_DEGRADED
+                },
+                mGboardRelayEnable ? (samiBundled ? "READY" : "LINK") : "STANDBY");
+        card.addView(triad, ui.lpMatchWrap(0, 8));
+
+        // 六分区热力六角格：覆写密度着色，点击直跳分区
+        int pages = HiddenConfigSpec.PAGE_TITLES.length;
+        HexFieldView hex = ui.hexField(3, (pages + 2) / 3);
+        for (int i = 0; i < pages; i++) {
+            int over = countOverridesInPage(i);
+            hex.setCellLabel(i, pageShortCode(i));
+            hex.setCellState(i, pageZone(over));
+            if (i == mCurrentPage) {
+                hex.setSelected(i);
+            }
+        }
+        hex.setOnCellTap(pIdx -> {
+            if (pIdx < 0 || pIdx >= HiddenConfigSpec.PAGE_TITLES.length) return;
+            mCurrentPage = pIdx;
+            if (!mSearchQuery.isEmpty()) {
+                mSearchInput.setText("");
+                mSearchQuery = "";
+            }
+            renderTabs();
+            renderCurrentPage();
+            mContentScroll.scrollTo(0, 0);
+        });
+        card.addView(hex, ui.lpMatchWrap(0, 8));
+
+        // 覆写覆盖率 + 顶栏缩放比例条
+        float cover = mHiddenOverrides.size() / (float) Math.max(1, HiddenConfigSpec.ALL_OPTIONS.size());
+        SegmentedMeterView coverMeter = ui.segmentedMeter(
+                16, cover, "OVERRIDE COVERAGE " + mHiddenOverrides.size() + "/" + HiddenConfigSpec.ALL_OPTIONS.size());
+        card.addView(coverMeter, ui.lpMatchWrap(0, 6));
+        SharedPreferences sp = openConfigPrefs(this);
+        int scale = sp.getInt(MainHook.KEY_TOPBAR_SCALE_PERCENT, 80);
+        boolean shrink = sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true);
+        SegmentedMeterView scaleMeter = ui.segmentedMeter(
+                10, shrink ? Math.min(1f, scale / 100f) : 0f, "TOPBAR SCALE " + (shrink ? scale + "%" : "OFF"));
+        card.addView(scaleMeter, ui.lpMatchWrap(0, 6));
+
+        mContentContainer.addView(card, ui.lpMatchWrap(0, 8));
+    }
+
+    private static String pageShortCode(int pageIdx) {
+        String[] titles = HiddenConfigSpec.PAGE_TITLES;
+        String t = (pageIdx >= 0 && pageIdx < titles.length) ? titles[pageIdx] : "P" + pageIdx;
+        return t.length() <= 3 ? t : t.substring(0, 2);
+    }
+
+    private static int pageZone(int overrides) {
+        if (overrides <= 0) return HexFieldView.STATE_OFF;
+        if (overrides <= 3) return HexFieldView.STATE_DIM;
+        if (overrides <= 8) return HexFieldView.STATE_NOMINAL;
+        if (overrides <= 14) return HexFieldView.STATE_WARN;
+        return HexFieldView.STATE_CRIT;
     }
 
     private void renderPageIntroBanner(int page) {
@@ -393,10 +474,24 @@ public class ConfigActivity extends Activity {
         mContentContainer.addView(ui.sectionHeader("GBOARD 无头语音引擎", "HEADLESS.ASR"));
         LinearLayout card = ui.card(ui.green);
 
+        boolean samiBundled = StandaloneSamiBridge.resolveNativeLibDir(this, getApplicationInfo().sourceDir) != null;
+
+        // 语音模式状态牌
+        AlertPlateView modePlate = ui.alertPlate(
+                samiBundled ? "SAMI IN-PROCESS // 进程内引擎" : "CROSS-PROCESS // 跨进程模式",
+                !samiBundled);
+        modePlate.setPlateSubtitle(samiBundled
+                ? "Gboard 进程内独立 SAMICore · 零冻结 · 可卸载豆包"
+                : "需 UNFREEZE 放行防冻结 + 保持豆包常驻");
+        card.addView(modePlate, ui.lpMatchWrap(0, 8));
+        card.addView(ui.divider());
+
+        String modeHint = samiBundled
+                ? "当前 APK 已内置独立 SAMICore 引擎（Gboard 进程内直跑，零冻结、零跨进程，导入 DID 后可直接卸载豆包输入法）。"
+                : "当前为轻量开源构建（跨进程唤醒豆包模式）。在 HyperOS/MIUI 上需点下方 UNFREEZE 放行防冻结与关联自启动，或运行 scripts/extract_sami_local.sh 打包独立内核。";
         TextView hint = ui.text(
                 "100% 保留 Gboard 原生界面、动画与空格滑动光标，不切输入法、不在键盘之间跳来跳去。"
-                        + "点击 Gboard 原生麦克风时自动通过 ContentProvider 静默解冻豆包底层 IAsr/SAMICore 引擎并实时回传上屏。"
-                        + "需在 Vector/LSPosed 同时勾选 Gboard 与豆包，且在 HyperOS/MIUI 上将豆包省电策略设为「无限制」以防录音 5 秒后被系统冻结断网。",
+                        + modeHint,
                 11.5f, ui.muted, false);
         hint.setPadding(0, ui.dp(8), 0, ui.dp(8));
         card.addView(hint);
@@ -408,6 +503,34 @@ public class ConfigActivity extends Activity {
                 mGboardRelayEnable, MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE));
         card.addView(ui.divider());
 
+        // 独立内核 DID 导入行
+        LinearLayout didRow = new LinearLayout(this);
+        didRow.setOrientation(LinearLayout.HORIZONTAL);
+        didRow.setGravity(Gravity.CENTER_VERTICAL);
+        didRow.setPadding(0, ui.dp(10), 0, ui.dp(10));
+
+        LinearLayout didCol = new LinearLayout(this);
+        didCol.setOrientation(LinearLayout.VERTICAL);
+        String engineTag = samiBundled ? "独立内核就绪（免豆包）" : "未打包独立 .so（跨进程模式）";
+        didCol.addView(ui.text("独立 SAMI 引擎与设备 DID · " + engineTag, 13.5f,
+                samiBundled ? ui.green : ui.text, true));
+        String didPreview = (mSamiDid != null && mSamiDid.length() >= 8)
+                ? ("已保存 DID: " + mSamiDid.substring(0, 4) + "****" + mSamiDid.substring(mSamiDid.length() - 4) + "（可直接卸载豆包）")
+                : "尚未导入豆包设备 DID（免登录即可云端识别与 AI 润色，点右侧一键提取）";
+        TextView didDesc = ui.text(didPreview, 11f, ui.muted, false);
+        didDesc.setPadding(0, ui.dp(2), 0, 0);
+        didCol.addView(didDesc);
+        didRow.addView(didCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView importBtn = ui.chip("IMPORT DID", ui.greenSoft, ui.green, ui.green);
+        LinearLayout.LayoutParams idlp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        idlp.leftMargin = ui.dp(8);
+        importBtn.setOnClickListener(v -> triggerImportSamiDid(importBtn));
+        didRow.addView(importBtn, idlp);
+        card.addView(didRow);
+        card.addView(ui.divider());
+
         LinearLayout bgRow = new LinearLayout(this);
         bgRow.setOrientation(LinearLayout.HORIZONTAL);
         bgRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -415,9 +538,9 @@ public class ConfigActivity extends Activity {
 
         LinearLayout bgCol = new LinearLayout(this);
         bgCol.setOrientation(LinearLayout.VERTICAL);
-        bgCol.addView(ui.text("解除豆包后台冻结（HyperOS 必开）", 13.5f, ui.text, true));
+        bgCol.addView(ui.text("解除豆包后台冻结与关联拦截（跨进程兜底用）", 13.5f, ui.text, true));
         TextView bgDesc = ui.text(
-                "一键将豆包输入法写入 PowerKeeper 无限制 + Doze 白名单，防止 Greezer 冻结并断开语音 WebSocket",
+                "一键放行 PowerKeeper 无限制 + Doze 白名单 + MIUI 自启动/关联启动（10008/10053）",
                 11f, ui.muted, false);
         bgDesc.setPadding(0, ui.dp(2), 0, 0);
         bgCol.addView(bgDesc);
@@ -434,6 +557,57 @@ public class ConfigActivity extends Activity {
         mContentContainer.addView(card);
     }
 
+    private void triggerImportSamiDid(final TextView btn) {
+        btn.setEnabled(false);
+        btn.setText("READING...");
+        new Thread(() -> {
+            String did = "";
+            String iid = "";
+            try {
+                String cmd = "cat /data/user/0/" + MainHook.TARGET_PKG + "/shared_prefs/applog_stats.xml 2>/dev/null";
+                Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+                java.io.BufferedReader br = new java.io.BufferedReader(
+                        new java.io.InputStreamReader(p.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) {
+                    sb.append(line).append('\n');
+                }
+                p.waitFor();
+                String xml = sb.toString();
+                did = extractXmlStringValue(xml, "device_id");
+                iid = extractXmlStringValue(xml, "install_id");
+            } catch (Throwable ignored) {
+            }
+            final String foundDid = did;
+            final String foundIid = (iid != null && !iid.isEmpty()) ? iid : did;
+            runOnUiThread(() -> {
+                btn.setEnabled(true);
+                btn.setText("IMPORT DID");
+                if (foundDid != null && !foundDid.isEmpty()) {
+                    mSamiDid = foundDid;
+                    mSamiIid = foundIid;
+                    persistAndPush();
+                    renderCurrentPage();
+                    Toast.makeText(this, "已导入豆包设备 DID/IID，重启 Gboard 后即可免豆包独立运行", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "未读取到豆包 applog_stats.xml（需 Root 且豆包已初始化过一次）", Toast.LENGTH_LONG).show();
+                }
+            });
+        }, "import-sami-did").start();
+    }
+
+    private static String extractXmlStringValue(String xml, String key) {
+        if (xml == null || key == null) return "";
+        String needle = "name=\"" + key + "\">";
+        int idx = xml.indexOf(needle);
+        if (idx < 0) return "";
+        int start = idx + needle.length();
+        int end = xml.indexOf('<', start);
+        if (end <= start) return "";
+        return xml.substring(start, end).trim();
+    }
+
     private void triggerUnfreezeDoubao(final TextView btn) {
         btn.setEnabled(false);
         btn.setText("APPLYING...");
@@ -442,7 +616,9 @@ public class ConfigActivity extends Activity {
             try {
                 String cmd = "content update --uri content://com.miui.powerkeeper.configure/userTable"
                         + " --where \"pkgName='" + MainHook.TARGET_PKG + "'\" --bind bgControl:s:noRestrict;"
-                        + " dumpsys deviceidle whitelist +" + MainHook.TARGET_PKG;
+                        + " dumpsys deviceidle whitelist +" + MainHook.TARGET_PKG + ";"
+                        + " appops set " + MainHook.TARGET_PKG + " 10008 allow;"
+                        + " appops set " + MainHook.TARGET_PKG + " 10053 allow";
                 Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
                 ok = (p.waitFor() == 0);
             } catch (Throwable ignored) {
@@ -452,9 +628,9 @@ public class ConfigActivity extends Activity {
                 btn.setEnabled(true);
                 btn.setText(success ? "NO_RESTRICT" : "UNFREEZE");
                 if (success) {
-                    Toast.makeText(this, "已解除豆包后台冻结（PowerKeeper 无限制 + Doze 白名单）", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "已放行豆包无限制省电、Doze 白名单及自启动/关联启动", Toast.LENGTH_LONG).show();
                 } else {
-                    Toast.makeText(this, "未获取 Root，请在系统应用信息中将豆包省电策略手动设为「无限制」", Toast.LENGTH_LONG).show();
+                    Toast.makeText(this, "未获取 Root，请在系统应用信息中将豆包省电策略手动设为「无限制」并允许关联启动", Toast.LENGTH_LONG).show();
                     try {
                         Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 android.net.Uri.parse("package:" + MainHook.TARGET_PKG));
@@ -974,6 +1150,9 @@ public class ConfigActivity extends Activity {
         mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(sp.getInt(
                 MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
         mGboardRelayAutoReturn = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true);
+        mSamiDid = sp.getString(MainHook.KEY_SAMI_DEVICE_ID, "");
+        mSamiIid = sp.getString(MainHook.KEY_SAMI_INSTALL_ID, "");
+        mSamiXttToken = sp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
         importOverridesJson(sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
     }
 
@@ -1002,6 +1181,9 @@ public class ConfigActivity extends Activity {
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, mGboardRelaySpaceLongPress)
                 .putInt(MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, mGboardRelaySpaceHoldMs)
                 .putBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, mGboardRelayAutoReturn)
+                .putString(MainHook.KEY_SAMI_DEVICE_ID, mSamiDid != null ? mSamiDid : "")
+                .putString(MainHook.KEY_SAMI_INSTALL_ID, mSamiIid != null ? mSamiIid : "")
+                .putString(MainHook.KEY_SAMI_X_TT_TOKEN, mSamiXttToken != null ? mSamiXttToken : "")
                 .putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson())
                 .commit();
     }
@@ -1020,11 +1202,17 @@ public class ConfigActivity extends Activity {
 
     private void persistAndPush() {
         saveLocalCache();
-        // 仅发送无负载通知广播，由豆包侧从权威 ConfigProvider 拉取配置，防止第三方伪造广播篡改设置
+        // 仅发送无负载通知广播，由豆包与 Gboard 侧从权威 ConfigProvider 拉取配置，防止第三方伪造广播篡改设置
+        String nonce = nextNonce();
         Intent i = new Intent(MainHook.ACTION_SET_CONFIG);
         i.setPackage(MainHook.TARGET_PKG);
-        i.putExtra("query_nonce", nextNonce());
+        i.putExtra("query_nonce", nonce);
         sendBroadcast(i);
+
+        Intent g = new Intent(MainHook.ACTION_SET_CONFIG);
+        g.setPackage(MainHook.GBOARD_PKG);
+        g.putExtra("query_nonce", nonce);
+        sendBroadcast(g);
     }
 
     private void applyRemoteState(Intent intent) {

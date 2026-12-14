@@ -1,4 +1,4 @@
-package com.ooxxcc.doubaoime;
+package com.ooxxcc.evaui;
 
 public final class EvaPaletteTest {
 

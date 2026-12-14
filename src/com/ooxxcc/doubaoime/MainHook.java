@@ -97,6 +97,9 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public static final String KEY_GBOARD_VOICE_SPACE_LONGPRESS = "gboard_voice_space_longpress";
     public static final String KEY_GBOARD_VOICE_SPACE_HOLD_MS = "gboard_voice_space_hold_ms";
     public static final String KEY_GBOARD_VOICE_AUTO_RETURN = "gboard_voice_auto_return";
+    public static final String KEY_SAMI_DEVICE_ID = "sami_device_id";
+    public static final String KEY_SAMI_INSTALL_ID = "sami_install_id";
+    public static final String KEY_SAMI_X_TT_TOKEN = "sami_x_tt_token";
     public static final String ACTION_VOICE_RELAY_ARM = "com.ooxxcc.doubaoime.ACTION_VOICE_RELAY_ARM";
     private static final String PREF_NAME = "doubao_ime_tweaks_prefs";
     private static final String MODULE_CACHE_VER = "1.4";
@@ -206,7 +209,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
         // Gboard 仅挂载语音桥接拦截（不加载豆包专属 JNI/皮肤 Hook）
         if (GBOARD_PKG.equals(lpparam.packageName)) {
-            GboardVoiceRelayHook.installHooks(lpparam.classLoader);
+            GboardVoiceRelayHook.installHooks(lpparam.classLoader, sModulePath);
             return;
         }
         if (!TARGET_PKG.equals(lpparam.packageName)) return;

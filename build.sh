@@ -45,10 +45,16 @@ echo "== aapt2 compile + link"
   --auto-add-overlay -R "$OUT/res.zip" -A "$ROOT/assets" -o "$OUT/base.apk"
 
 echo "== inject classes.dex"
-python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex"
+SAMI_LIBS_DIR="$ROOT/local_sami_libs/arm64-v8a"
+if [ -f "$SAMI_LIBS_DIR/libaudioeffect.so" ]; then
+  echo "== bundling local standalone SAMICore native libs from $SAMI_LIBS_DIR"
+  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" --libs-dir "$SAMI_LIBS_DIR"
+else
+  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex"
+fi
 
 echo "== zipalign + sign"
-"$ZIPALIGN" -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
+"$ZIPALIGN" -p -f 4 "$OUT/base.apk" "$OUT/aligned.apk"
 
 if [ ! -f "$OUT/keystore.jks" ]; then
   if [ "${ALLOW_NEW_KEYSTORE:-0}" != "1" ]; then

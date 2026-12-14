@@ -14,12 +14,15 @@ import android.os.HandlerThread;
 import android.os.Message;
 import android.os.Messenger;
 
+import java.io.File;
+import java.io.FileInputStream;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -54,8 +57,12 @@ public final class GboardVoiceRelayHook {
 
     private static volatile boolean sEnabled = false;
     private static volatile long sConfigRev = Long.MIN_VALUE;
+    private static volatile String sSamiDid = "";
+    private static volatile String sSamiIid = "";
+    private static volatile String sSamiXttToken = "";
     private static volatile Context sAppContext;
     private static volatile ClassLoader sClassLoader;
+    private static volatile String sModuleApkPath;
 
     // 动态解析并验真后的 Gboard 语音接口元数据
     private static volatile GboardVoiceBinding sBinding;
@@ -71,13 +78,15 @@ public final class GboardVoiceRelayHook {
     private GboardVoiceRelayHook() {
     }
 
-    public static void installHooks(ClassLoader cl) {
+    public static void installHooks(ClassLoader cl, String moduleApkPath) {
         sClassLoader = cl;
+        sModuleApkPath = moduleApkPath;
         try {
             refreshConfig();
             hookApplication();
             installFacilitatorHook(cl);
-            XposedBridge.log(MainHook.TAG + ": " + TAG + " installed (enabled=" + sEnabled + ")");
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " installed (enabled=" + sEnabled
+                    + " modPath=" + (moduleApkPath != null) + ")");
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + ": " + TAG + " installHooks err: " + t);
         }
@@ -175,10 +184,55 @@ public final class GboardVoiceRelayHook {
             long rev = xsp.getLong("config_rev", -1L);
             if (rev == sConfigRev && sConfigRev != Long.MIN_VALUE) return;
             sEnabled = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
+            sSamiDid = xsp.getString(MainHook.KEY_SAMI_DEVICE_ID, "");
+            sSamiIid = xsp.getString(MainHook.KEY_SAMI_INSTALL_ID, "");
+            sSamiXttToken = xsp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
+            if (sSamiDid == null || sSamiDid.isEmpty() || sSamiIid == null || sSamiIid.isEmpty()) {
+                loadSamiFromFile();
+            }
             sConfigRev = rev;
-            XposedBridge.log(MainHook.TAG + ": " + TAG + " config rev=" + rev + " enabled=" + sEnabled);
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " config rev=" + rev + " enabled=" + sEnabled
+                    + " hasDid=" + (sSamiDid != null && !sSamiDid.isEmpty()));
         } catch (Throwable ignored) {
         }
+    }
+
+    /** Vector XSharedPreferences 进程缓存可能漏读新 key；直接读模块 world-readable 的 prefs XML 兜底。 */
+    private static void loadSamiFromFile() {
+        try {
+            File f = new File("/data/user/0/" + MainHook.MODULE_PKG + "/shared_prefs/"
+                    + ConfigActivity.LOCAL_UI_PREF + ".xml");
+            if (!f.isFile() || !f.canRead()) return;
+            byte[] bytes;
+            try (FileInputStream in = new FileInputStream(f)) {
+                java.io.ByteArrayOutputStream ba = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0 && ba.size() < 65536) {
+                    ba.write(buf, 0, n);
+                }
+                bytes = ba.toByteArray();
+            }
+            String xml = new String(bytes, StandardCharsets.UTF_8);
+            String did = extractPrefValue(xml, MainHook.KEY_SAMI_DEVICE_ID);
+            String iid = extractPrefValue(xml, MainHook.KEY_SAMI_INSTALL_ID);
+            String tok = extractPrefValue(xml, MainHook.KEY_SAMI_X_TT_TOKEN);
+            if (did != null && !did.isEmpty()) sSamiDid = did;
+            if (iid != null && !iid.isEmpty()) sSamiIid = iid;
+            if (tok != null) sSamiXttToken = tok;
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static String extractPrefValue(String xml, String key) {
+        String needle = "<string name=\"" + key + "\">";
+        int idx = xml.indexOf(needle);
+        if (idx < 0) return null;
+        int start = idx + needle.length();
+        int end = xml.indexOf("</string>", start);
+        if (end <= start) return null;
+        String v = xml.substring(start, end);
+        return v.contains("&") ? v.replace("&quot;", "\"").replace("&amp;", "&").replace("&lt;", "<") : v;
     }
 
     private static synchronized void ensureIpc() {
@@ -317,6 +371,7 @@ public final class GboardVoiceRelayHook {
         volatile boolean running = false;
         volatile boolean recording = false;
         volatile boolean hostStarted = false;
+        volatile boolean inProcessMode = false;
         volatile boolean recognizingNotified = false;
         volatile boolean finishedNotified = false;
         volatile ContentProviderClient providerClient;
@@ -340,6 +395,7 @@ public final class GboardVoiceRelayHook {
             this.running = true;
             this.recording = true;
             this.hostStarted = false;
+            this.inProcessMode = false;
             this.recognizingNotified = false;
             this.finishedNotified = false;
             tracker.reset();
@@ -355,10 +411,117 @@ public final class GboardVoiceRelayHook {
             // 立刻启动前台 AudioRecord 采集 PCM，避免等待豆包解冻/建连期间吞掉前几个字
             startAudioCapture();
 
-            // 在 IPC 线程通过 ContentProviderClient 同步解冻并握手豆包主进程（免受 HyperOS Greezer 广播拦截，
-            // 且会话期间保持 ContentProviderClient 存活，防止录音中途豆包被重新冻结）
+            // 优先在 Gboard 进程内直跑独立 SAMICore（免豆包进程、零冻结、零跨进程）；
+            // 未打包本地 .so 时平滑回退到 ContentProvider 跨进程无头模式。
             scheduleBindTimeout();
-            sIpcHandler.post(this::connectViaProvider);
+            sIpcHandler.post(this::startEngine);
+        }
+
+        private void startEngine() {
+            if (!running) return;
+            if (StandaloneSamiBridge.ensureReady(sAppContext, sClassLoader, sModuleApkPath)) {
+                String did = resolveSamiDid();
+                String iid = (sSamiIid != null && !sSamiIid.isEmpty()) ? sSamiIid : did;
+                int ret = StandaloneSamiBridge.startSession(
+                        sessionId, did, iid, sSamiXttToken, this::onStandaloneEvent);
+                if (ret == 0) {
+                    inProcessMode = true;
+                    hostStarted = true;
+                    cancelBindTimeout();
+                    XposedBridge.log(MainHook.TAG + ": " + TAG
+                            + " started IN-PROCESS SAMICore session=" + sessionId);
+                    flushPendingFramesInProcess();
+                    if (!recording) {
+                        StandaloneSamiBridge.stopGracefully(sessionId);
+                    }
+                    return;
+                }
+                XposedBridge.log(MainHook.TAG + ": " + TAG
+                        + " in-process SAMICore start failed ret=" + ret + ", fallback to provider");
+            }
+            connectViaProvider();
+        }
+
+        private String resolveSamiDid() {
+            if (sSamiDid != null && !sSamiDid.isEmpty()) return sSamiDid;
+            Context ctx = sAppContext;
+            if (ctx != null) {
+                try {
+                    Bundle cfg = ctx.getContentResolver().call(
+                            ConfigProvider.CONTENT_URI, ConfigProvider.METHOD_GET_CONFIG, null, null);
+                    if (cfg != null) {
+                        String d = cfg.getString(MainHook.KEY_SAMI_DEVICE_ID, "");
+                        String i = cfg.getString(MainHook.KEY_SAMI_INSTALL_ID, "");
+                        String t = cfg.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
+                        if (d != null && !d.isEmpty()) {
+                            sSamiDid = d;
+                            sSamiIid = (i != null && !i.isEmpty()) ? i : d;
+                            sSamiXttToken = (t != null) ? t : "";
+                            return d;
+                        }
+                    }
+                } catch (Throwable ignored) {
+                }
+                try {
+                    String aid = android.provider.Settings.Secure.getString(
+                            ctx.getContentResolver(), android.provider.Settings.Secure.ANDROID_ID);
+                    if (aid != null && !aid.isEmpty()) {
+                        long h1 = Math.abs((long) aid.hashCode());
+                        long h2 = Math.abs((long) (aid + ":sami").hashCode());
+                        return String.format(java.util.Locale.US, "73%08d%09d", h1 % 100000000L, h2 % 1000000000L);
+                    }
+                } catch (Throwable ignored) {
+                }
+            }
+            return "7300000000000000001";
+        }
+
+        private void flushPendingFramesInProcess() {
+            while (true) {
+                byte[] frame;
+                synchronized (pendingFrames) {
+                    frame = pendingFrames.pollFirst();
+                }
+                if (frame == null) break;
+                StandaloneSamiBridge.feedAudio(sessionId, frame);
+            }
+        }
+
+        private void onStandaloneEvent(Object[] ev) {
+            if (ev == null || ev.length == 0 || !(ev[0] instanceof String)) return;
+            final String kind = (String) ev[0];
+            if ("LOG".equals(kind)) {
+                if (ev.length >= 2) {
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " [SAMI] " + ev[1]);
+                }
+                return;
+            }
+            if (ev.length < 2 || !(ev[1] instanceof Integer)) return;
+            final int sid = (Integer) ev[1];
+            if (sid != sessionId) return;
+            Handler h = sIpcHandler;
+            if (h == null) return;
+            h.post(() -> {
+                if (!running || sCurrentSession != ActiveSession.this) return;
+                if ("READY".equals(kind)) {
+                    onDoubaoReady();
+                } else if ("TEXT".equals(kind) && ev.length >= 4) {
+                    String txt = (ev[2] instanceof String) ? (String) ev[2] : "";
+                    boolean isFin = Boolean.TRUE.equals(ev[3]);
+                    onDoubaoText(txt, isFin);
+                } else if ("ORGANIZE".equals(kind) && ev.length >= 5) {
+                    String event = (ev[2] instanceof String) ? (String) ev[2] : "";
+                    String content = (ev[3] instanceof String) ? (String) ev[3] : "";
+                    boolean noRewrite = Boolean.TRUE.equals(ev[4]);
+                    onDoubaoOrganize(event, content, noRewrite);
+                } else if ("FINISHED".equals(kind)) {
+                    onDoubaoFinished();
+                } else if ("ERROR".equals(kind) && ev.length >= 4) {
+                    String errName = (ev[2] instanceof String) ? (String) ev[2] : "ERROR";
+                    int code = (ev[3] instanceof Integer) ? (Integer) ev[3] : -1;
+                    onDoubaoError(errName, code);
+                }
+            });
         }
 
         private void connectViaProvider() {
@@ -542,15 +705,19 @@ public final class GboardVoiceRelayHook {
 
                         byte[] copy = new byte[n];
                         System.arraycopy(buf, 0, copy, 0, n);
-                        Messenger host = sHostMessenger;
-                        if (hostStarted && host != null) {
-                            sendAudioToHost(host, copy, n);
+                        if (hostStarted && inProcessMode) {
+                            StandaloneSamiBridge.feedAudio(sessionId, copy);
                         } else {
-                            synchronized (pendingFrames) {
-                                while (pendingFrames.size() >= MAX_PENDING_PCM_FRAMES) {
-                                    pendingFrames.pollFirst();
+                            Messenger host = sHostMessenger;
+                            if (hostStarted && host != null) {
+                                sendAudioToHost(host, copy, n);
+                            } else {
+                                synchronized (pendingFrames) {
+                                    while (pendingFrames.size() >= MAX_PENDING_PCM_FRAMES) {
+                                        pendingFrames.pollFirst();
+                                    }
+                                    pendingFrames.addLast(copy);
                                 }
-                                pendingFrames.addLast(copy);
                             }
                         }
                     }
@@ -639,6 +806,13 @@ public final class GboardVoiceRelayHook {
             if (!running) return;
             recording = false;
             interruptAudioThread();
+            if (hostStarted && inProcessMode) {
+                if (sIpcHandler != null) {
+                    sIpcHandler.post(() -> StandaloneSamiBridge.stopGracefully(sessionId));
+                }
+                scheduleStopGraceTimeout();
+                return;
+            }
             Messenger host = sHostMessenger;
             if (hostStarted && host != null) {
                 dispatchStopToHost(host);
@@ -723,6 +897,9 @@ public final class GboardVoiceRelayHook {
             cancelStopGraceTimeout();
             interruptAudioThread();
             releaseProviderClient();
+            if (inProcessMode && sIpcHandler != null) {
+                sIpcHandler.post(() -> StandaloneSamiBridge.destroySession(sessionId));
+            }
 
             HeadlessAsrProtocol.TextStreamTracker.Emission tail = tracker.flushPendingAsFinal();
             if (tail != null) {
@@ -745,6 +922,9 @@ public final class GboardVoiceRelayHook {
             cancelStopGraceTimeout();
             interruptAudioThread();
             releaseProviderClient();
+            if (inProcessMode && sIpcHandler != null) {
+                sIpcHandler.post(() -> StandaloneSamiBridge.destroySession(sessionId));
+            }
             Object kmq = kmqCallback;
             if (errEnum != null && binding.cbOnError != null) {
                 invokeObjArg(kmq, binding.cbOnError, errEnum);
@@ -767,7 +947,11 @@ public final class GboardVoiceRelayHook {
             interruptAudioThread();
             releaseProviderClient();
             if (wasRunning && hostStarted) {
-                sendSimpleToHost(sHostMessenger, HeadlessAsrProtocol.MSG_CANCEL);
+                if (inProcessMode && sIpcHandler != null) {
+                    sIpcHandler.post(() -> StandaloneSamiBridge.destroySession(sessionId));
+                } else {
+                    sendSimpleToHost(sHostMessenger, HeadlessAsrProtocol.MSG_CANCEL);
+                }
             }
             synchronized (pendingFrames) {
                 pendingFrames.clear();

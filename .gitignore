@@ -33,6 +33,8 @@ dist/
 
 # 5. Narrow Runtime Logs & Private Snapshots
 /local/
+/local_sami_libs/
+*.so
 
 # 6. Temp Files, Backups, OS & Editor Junk
 *.tmp

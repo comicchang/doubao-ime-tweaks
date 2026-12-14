@@ -11,6 +11,9 @@ public class XSharedPreferences {
     public void reload() {
     }
 
+    public void makeWorldReadable() {
+    }
+
     public File getFile() {
         return null;
     }
