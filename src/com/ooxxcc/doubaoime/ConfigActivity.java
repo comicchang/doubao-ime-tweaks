@@ -154,79 +154,107 @@ public class ConfigActivity extends Activity {
         // NERV 顶部 45° 警示条纹（全宽标志性视觉边界）
         root.addView(ui.hazardBar(5));
 
-        // 顶部固定指挥台页眉（遥测状态行 + 主标题 + 检索框 + 分页切角标签）
+        // 顶部固定页眉（EVA 指挥室模式 / 标准简洁模式自适应）
         LinearLayout topArea = new LinearLayout(this);
         topArea.setOrientation(LinearLayout.VERTICAL);
         topArea.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
 
-        // 第 1 行：MAGI 系统编号 + 主题切换 + 重启作用域 + 在线状态灯
-        LinearLayout telemetryRow = new LinearLayout(this);
-        telemetryRow.setOrientation(LinearLayout.HORIZONTAL);
-        telemetryRow.setGravity(Gravity.CENTER_VERTICAL);
+        if (ui.isEva()) {
+            LinearLayout telemetryRow = new LinearLayout(this);
+            telemetryRow.setOrientation(LinearLayout.HORIZONTAL);
+            telemetryRow.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView sysTag = ui.mono("MAGI-01 // IME.CTRL", 10f, ui.accent, true);
-        telemetryRow.addView(sysTag, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView sysTag = ui.mono("MAGI-01 // IME.CTRL", 10f, ui.accent, true);
+            telemetryRow.addView(sysTag, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView themeBtn = ui.chip(EvaUi.themeModeLabel(this), ui.surface, ui.text, ui.borderBright);
-        themeBtn.setOnClickListener(v -> {
-            EvaUi.cycleThemeMode(this);
-            recreate();
-        });
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        tlp.rightMargin = ui.dp(6);
-        telemetryRow.addView(themeBtn, tlp);
+            TextView themeBtn = ui.chip(EvaUi.themeModeLabel(this), ui.surface, ui.text, ui.borderBright);
+            themeBtn.setOnClickListener(v -> {
+                EvaUi.cycleThemeMode(this);
+                recreate();
+            });
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            tlp.rightMargin = ui.dp(6);
+            telemetryRow.addView(themeBtn, tlp);
 
-        mRestartBtn = ui.chip("REBOOT", ui.accentSoft, ui.accent, ui.accent);
-        mRestartBtn.setOnClickListener(v -> triggerRestartScopedApps(mRestartBtn));
-        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        rlp.rightMargin = ui.dp(6);
-        telemetryRow.addView(mRestartBtn, rlp);
+            mRestartBtn = ui.chip("REBOOT", ui.accentSoft, ui.accent, ui.accent);
+            mRestartBtn.setOnClickListener(v -> triggerRestartScopedApps(mRestartBtn));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.rightMargin = ui.dp(6);
+            telemetryRow.addView(mRestartBtn, rlp);
 
-        mStatusBadge = ui.chip("○ STANDBY", ui.redSoft, ui.red, ui.red);
-        mStatusBadge.setOnClickListener(v -> {
-            sendQuery();
-            Toast.makeText(this, "正在同步豆包进程遥测…", Toast.LENGTH_SHORT).show();
-        });
-        telemetryRow.addView(mStatusBadge);
-        topArea.addView(telemetryRow);
+            mStatusBadge = ui.chip("○ STANDBY", ui.redSoft, ui.red, ui.red);
+            mStatusBadge.setOnClickListener(v -> {
+                sendQuery();
+                Toast.makeText(this, "正在同步豆包进程遥测…", Toast.LENGTH_SHORT).show();
+            });
+            telemetryRow.addView(mStatusBadge);
+            topArea.addView(telemetryRow);
 
-        // 第 2 行：左侧高光竖条 + 强对比压缩标题 + 副标题
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(0, ui.dp(10), 0, ui.dp(2));
+            LinearLayout header = new LinearLayout(this);
+            header.setOrientation(LinearLayout.HORIZONTAL);
+            header.setGravity(Gravity.CENTER_VERTICAL);
+            header.setPadding(0, ui.dp(10), 0, ui.dp(2));
 
-        View accentRail = new View(this);
-        accentRail.setBackgroundColor(ui.accent);
-        LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(ui.dp(3), ui.dp(36));
-        railLp.rightMargin = ui.dp(10);
-        header.addView(accentRail, railLp);
+            View accentRail = new View(this);
+            accentRail.setBackgroundColor(ui.accent);
+            LinearLayout.LayoutParams railLp = new LinearLayout.LayoutParams(ui.dp(3), ui.dp(36));
+            railLp.rightMargin = ui.dp(10);
+            header.addView(accentRail, railLp);
 
-        LinearLayout titleCol = new LinearLayout(this);
-        titleCol.setOrientation(LinearLayout.VERTICAL);
-        TextView mainTitle = ui.text("XDOUBAO.IME", 23, ui.text, true);
-        if (Build.VERSION.SDK_INT >= 21) {
-            mainTitle.setLetterSpacing(0.08f);
+            LinearLayout titleCol = new LinearLayout(this);
+            titleCol.setOrientation(LinearLayout.VERTICAL);
+            TextView mainTitle = ui.text("XDOUBAO.IME", 23, ui.text, true);
+            if (Build.VERSION.SDK_INT >= 21) {
+                mainTitle.setLetterSpacing(0.08f);
+            }
+            titleCol.addView(mainTitle);
+            TextView sub = ui.mono("NERV INPUT SUBSYSTEM // 豆包增强 · 无头语音 · 全量隐藏配置", 10f, ui.muted, false);
+            sub.setPadding(0, ui.dp(2), 0, 0);
+            titleCol.addView(sub);
+            header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            topArea.addView(header);
+        } else {
+            LinearLayout topBar = new LinearLayout(this);
+            topBar.setOrientation(LinearLayout.HORIZONTAL);
+            topBar.setGravity(Gravity.CENTER_VERTICAL);
+            topBar.setPadding(0, ui.dp(4), 0, ui.dp(2));
+            topBar.addView(ui.text("豆包输入法增强", 22, ui.text, true),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            mRestartBtn = ui.chip("重启生效", ui.accentSoft, ui.accent, ui.accent);
+            mRestartBtn.setOnClickListener(v -> triggerRestartScopedApps(mRestartBtn));
+            LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            rlp.rightMargin = ui.dp(6);
+            topBar.addView(mRestartBtn, rlp);
+
+            mStatusBadge = ui.chip("待连接", ui.redSoft, ui.red, ui.red);
+            mStatusBadge.setOnClickListener(v -> {
+                sendQuery();
+                Toast.makeText(this, "正在同步豆包进程状态…", Toast.LENGTH_SHORT).show();
+            });
+            topBar.addView(mStatusBadge);
+            topArea.addView(topBar);
+
+            TextView sub = ui.text("体验增强、Gboard 无头语音与全部隐藏配置", 12.5f, ui.muted, false);
+            sub.setPadding(0, ui.dp(2), 0, ui.dp(2));
+            topArea.addView(sub);
         }
-        titleCol.addView(mainTitle);
-        TextView sub = ui.mono("NERV INPUT SUBSYSTEM // 豆包增强 · 无头语音 · 全量隐藏配置", 10f, ui.muted, false);
-        sub.setPadding(0, ui.dp(2), 0, 0);
-        titleCol.addView(sub);
-        header.addView(titleCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        topArea.addView(header);
 
-        // 搜索框（命令行提示符风格切角框）
+        // 搜索框
         mSearchInput = new EditText(this);
-        mSearchInput.setHint("> SEARCH // 检索全部 " + HiddenConfigSpec.ALL_OPTIONS.size() + " 项配置（名称 / 键名 / 说明）");
+        mSearchInput.setHint(ui.pick(
+                "> SEARCH // 检索全部 " + HiddenConfigSpec.ALL_OPTIONS.size() + " 项配置（名称 / 键名 / 说明）",
+                "搜索全部 " + HiddenConfigSpec.ALL_OPTIONS.size() + " 项配置（名称 / 键名 / 说明）"));
         mSearchInput.setHintTextColor(ui.muted);
         mSearchInput.setTextColor(ui.text);
-        mSearchInput.setTextSize(12.5f);
-        mSearchInput.setTypeface(Typeface.MONOSPACE);
+        mSearchInput.setTextSize(ui.isEva() ? 12.5f : 13.5f);
+        mSearchInput.setTypeface(ui.isEva() ? Typeface.MONOSPACE : Typeface.DEFAULT);
         mSearchInput.setSingleLine(true);
         mSearchInput.setBackground(ui.chamfer(ui.card, ui.border, 5));
-        mSearchInput.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9));
+        mSearchInput.setPadding(ui.dp(12), ui.dp(10), ui.dp(12), ui.dp(10));
         mSearchInput.addTextChangedListener(new TextWatcher() {
             @Override
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {
@@ -247,7 +275,7 @@ public class ConfigActivity extends Activity {
         searchLp.topMargin = ui.dp(10);
         topArea.addView(mSearchInput, searchLp);
 
-        // 横向编号分页栏
+        // 横向分页栏
         HorizontalScrollView tabScroll = new HorizontalScrollView(this);
         tabScroll.setHorizontalScrollBarEnabled(false);
         mTabContainer = new LinearLayout(this);
@@ -258,19 +286,16 @@ public class ConfigActivity extends Activity {
 
         root.addView(topArea);
 
-        // 双线战术分隔轨（左侧高亮段 + 全宽细线）
-        LinearLayout ruleBar = new LinearLayout(this);
-        ruleBar.setOrientation(LinearLayout.HORIZONTAL);
-        View ruleAccent = new View(this);
-        ruleAccent.setBackgroundColor(ui.accent);
-        ruleBar.addView(ruleAccent, new LinearLayout.LayoutParams(ui.dp(64), ui.dp(2)));
-        View ruleRest = new View(this);
-        ruleRest.setBackgroundColor(ui.border);
-        LinearLayout.LayoutParams rrlp = new LinearLayout.LayoutParams(0, Math.max(1, ui.dp(1)), 1f);
-        rrlp.gravity = Gravity.BOTTOM;
-        ruleBar.addView(ruleRest, rrlp);
-        root.addView(ruleBar, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        // 分隔轨（EVA 模式为双色细线，标准模式为 1px 淡分隔线）
+        if (ui.isEva()) {
+            root.addView(ui.headerRule(), new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        } else {
+            View sep = new View(this);
+            sep.setBackgroundColor(ui.divider);
+            root.addView(sep, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, ui.dp(1))));
+        }
 
         // 主内容滚动区
         mContentScroll = new ScrollView(this);
@@ -290,18 +315,19 @@ public class ConfigActivity extends Activity {
         for (int i = 0; i < HiddenConfigSpec.PAGE_TITLES.length; i++) {
             final int pageIdx = i;
             int activeInPage = countOverridesInPage(pageIdx);
-            String num = "0" + (i + 1) + " ";
-            String label = num + HiddenConfigSpec.PAGE_TITLES[i];
+            String label = ui.isEva()
+                    ? ("0" + (i + 1) + " " + HiddenConfigSpec.PAGE_TITLES[i])
+                    : HiddenConfigSpec.PAGE_TITLES[i];
             if (activeInPage > 0) {
-                label = label + " [" + activeInPage + "]";
+                label = label + (ui.isEva() ? (" [" + activeInPage + "]") : (" (" + activeInPage + ")"));
             }
             boolean selected = (pageIdx == mCurrentPage && mSearchQuery.isEmpty());
             int bg = selected ? ui.accent : ui.card;
             int fg = selected ? ui.textOnAccent : ui.muted;
             int stroke = selected ? ui.accent : ui.border;
             TextView tab = ui.chip(label, bg, fg, stroke);
-            tab.setTextSize(11.5f);
-            tab.setPadding(ui.dp(11), ui.dp(7), ui.dp(11), ui.dp(7));
+            tab.setTextSize(ui.isEva() ? 11.5f : 12.5f);
+            tab.setPadding(ui.dp(12), ui.dp(7), ui.dp(12), ui.dp(7));
             tab.setOnClickListener(v -> {
                 mCurrentPage = pageIdx;
                 if (!mSearchQuery.isEmpty()) {
@@ -359,6 +385,11 @@ public class ConfigActivity extends Activity {
 
         List<HiddenConfigSpec.Option> pageOptions = HiddenConfigSpec.optionsForPage(mCurrentPage);
         renderGroupedOptions(pageOptions);
+
+        // 在首页底部提供「界面风格」切换卡片（标准界面 ↔ EVA 主题）
+        if (mCurrentPage == HiddenConfigSpec.PAGE_CORE) {
+            ui.addAppearanceSection(this, mContentContainer);
+        }
     }
 
     private void renderPageIntroBanner(int page) {
@@ -388,10 +419,12 @@ public class ConfigActivity extends Activity {
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         clp.topMargin = ui.dp(8);
-        TextView tag = ui.mono("BRIEFING // SECTOR 0" + (page + 1), 9.5f, ui.accent, true);
+        TextView tag = ui.mono(
+                ui.pick("BRIEFING // SECTOR 0" + (page + 1), "本页说明"),
+                ui.isEva() ? 9.5f : 12.5f, ui.accent, true);
         tag.setPadding(0, ui.dp(4), 0, ui.dp(3));
         card.addView(tag);
-        TextView tv = ui.text(tip, 11.5f, ui.muted, false);
+        TextView tv = ui.text(tip, 12f, ui.muted, false);
         tv.setPadding(0, 0, 0, ui.dp(6));
         card.addView(tv);
         mContentContainer.addView(card, clp);
@@ -399,14 +432,17 @@ public class ConfigActivity extends Activity {
 
     /** 「语音与 AI」页顶部的 Gboard 原生界面 + 豆包无头语音引擎接入卡片。 */
     private void renderGboardRelayCard() {
-        mContentContainer.addView(ui.sectionHeader("GBOARD 无头语音引擎", "HEADLESS.ASR"));
+        mContentContainer.addView(ui.sectionHeader(
+                ui.pick("GBOARD 无头语音引擎", "Gboard 豆包语音引擎"), "HEADLESS.ASR"));
         LinearLayout card = ui.card(ui.green);
 
         boolean samiBundled = StandaloneSamiBridge.resolveNativeLibDir(this, getApplicationInfo().sourceDir) != null;
 
         TextView modeTag = ui.mono(
-                samiBundled ? "ENGINE // 进程内独立 SAMICore 就绪" : "ENGINE // 跨进程无头豆包语音模式",
-                9.5f, samiBundled ? ui.green : ui.accent, true);
+                samiBundled
+                        ? ui.pick("ENGINE // 进程内独立 SAMICore 就绪", "进程内独立 SAMICore 就绪")
+                        : ui.pick("ENGINE // 跨进程无头豆包语音模式", "跨进程无头豆包语音模式"),
+                ui.isEva() ? 9.5f : 12.5f, samiBundled ? ui.green : ui.accent, true);
         modeTag.setPadding(0, ui.dp(6), 0, ui.dp(2));
         card.addView(modeTag);
 
@@ -425,11 +461,6 @@ public class ConfigActivity extends Activity {
                 "启用 Gboard + 豆包无头语音引擎",
                 "开启后接管 Gboard 底层 SpeechRecognitionFacilitator，保留全部原生按键与 UI。",
                 mGboardRelayEnable, MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE));
-        card.addView(ui.divider());
-        card.addView(gboardRelayRow("DIRECT", ui.accent,
-                "识别结果直上屏输入框",
-                "整句出完后自动提交到当前输入框（不停留候选区），无需手动点选。",
-                mGboardDirectCommit, MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT));
         card.addView(ui.divider());
         card.addView(gboardRelayRow("PROC", ui.red,
                 "进程内直跑引擎（开发中，易崩）",
@@ -461,7 +492,7 @@ public class ConfigActivity extends Activity {
         didCol.addView(didDesc);
         didRow.addView(didCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView importBtn = ui.chip("IMPORT DID", ui.greenSoft, ui.green, ui.green);
+        TextView importBtn = ui.chip(ui.pick("IMPORT DID", "导入 DID"), ui.greenSoft, ui.green, ui.green);
         LinearLayout.LayoutParams idlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         idlp.leftMargin = ui.dp(8);
@@ -485,7 +516,7 @@ public class ConfigActivity extends Activity {
         bgCol.addView(bgDesc);
         bgRow.addView(bgCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView unfreezeBtn = ui.chip("UNFREEZE", ui.accentSoft, ui.accent, ui.accent);
+        TextView unfreezeBtn = ui.chip(ui.pick("UNFREEZE", "解除冻结"), ui.accentSoft, ui.accent, ui.accent);
         LinearLayout.LayoutParams uflp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         uflp.leftMargin = ui.dp(8);
@@ -616,16 +647,18 @@ public class ConfigActivity extends Activity {
 
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
-        col.addView(ui.mono("COUNTERMEASURE // TELEMETRY SILENCE", 9.5f, ui.red, true));
+        if (ui.isEva()) {
+            col.addView(ui.mono("COUNTERMEASURE // TELEMETRY SILENCE", 9.5f, ui.red, true));
+        }
         TextView t = ui.text("一键静音后台遥测上报", 14, ui.text, true);
         t.setPadding(0, ui.dp(2), 0, 0);
         col.addView(t);
-        TextView desc = ui.text("一键强制关闭：体验改进、绘制路径、FPS、刷新率、进程退出、目录体积与在线日志共 7 项上报", 11, ui.muted, false);
+        TextView desc = ui.text("一键强制关闭：体验改进、绘制路径、FPS、刷新率、进程退出、目录体积与在线日志共 7 项上报", 11.5f, ui.muted, false);
         desc.setPadding(0, ui.dp(2), 0, 0);
         col.addView(desc);
         row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-        TextView btn = ui.chip("SILENCE 7", ui.redSoft, ui.red, ui.red);
+        TextView btn = ui.chip(ui.pick("SILENCE 7", "一键关闭"), ui.redSoft, ui.red, ui.red);
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         blp.leftMargin = ui.dp(8);
@@ -664,10 +697,13 @@ public class ConfigActivity extends Activity {
                 hits.add(o);
             }
         }
-        mContentContainer.addView(ui.sectionHeader("检索命中", "[" + hits.size() + " HITS]"));
+        mContentContainer.addView(ui.sectionHeader("检索命中",
+                ui.pick("[" + hits.size() + " HITS]", hits.size() + " 项")));
         if (hits.isEmpty()) {
             LinearLayout card = ui.card();
-            TextView empty = ui.mono("NO MATCH // 未找到「" + query + "」相关配置项", 12f, ui.muted, false);
+            TextView empty = ui.mono(
+                    ui.pick("NO MATCH // 未找到「" + query + "」相关配置项", "未找到「" + query + "」相关配置项"),
+                    12f, ui.muted, false);
             empty.setPadding(0, ui.dp(12), 0, ui.dp(12));
             card.addView(empty);
             mContentContainer.addView(card);
@@ -693,7 +729,9 @@ public class ConfigActivity extends Activity {
 
         for (Map.Entry<String, List<HiddenConfigSpec.Option>> entry : groups.entrySet()) {
             List<HiddenConfigSpec.Option> list = entry.getValue();
-            String countTag = "[" + (list.size() < 10 ? "0" : "") + list.size() + "]";
+            String countTag = ui.isEva()
+                    ? ("[" + (list.size() < 10 ? "0" : "") + list.size() + "]")
+                    : (list.size() + " 项");
             mContentContainer.addView(ui.sectionHeader(entry.getKey(), countTag));
             LinearLayout card = ui.card();
             for (int i = 0; i < list.size(); i++) {
@@ -766,7 +804,7 @@ public class ConfigActivity extends Activity {
             pillFg = ui.accent;
             pillStroke = ui.accent;
         }
-        String shortLabel = overridden ? valueLabel : "DEFAULT";
+        String shortLabel = overridden ? valueLabel : ui.pick("DEFAULT", "默认");
         TextView valPill = ui.chip(shortLabel, pillBg, pillFg, pillStroke);
         LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -816,8 +854,11 @@ public class ConfigActivity extends Activity {
     }
 
     private void renderStatusPage() {
-        // 顶部 2×2 MAGI 遥测指标矩阵
-        mContentContainer.addView(ui.sectionHeader("系统遥测概览", "TELEMETRY"));
+        // 外观设置（状态页同样支持随时切换标准界面 ↔ EVA 主题）
+        ui.addAppearanceSection(this, mContentContainer);
+
+        // 顶部 2×2 指标概览
+        mContentContainer.addView(ui.sectionHeader(ui.pick("系统遥测概览", "运行状态概览"), "TELEMETRY"));
 
         LinearLayout row1 = new LinearLayout(this);
         row1.setOrientation(LinearLayout.HORIZONTAL);
@@ -826,13 +867,13 @@ public class ConfigActivity extends Activity {
         LinearLayout.LayoutParams tileLpR = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
 
         row1.addView(ui.telemetryTile(
-                "SYNC LINK",
-                mConnected ? "ONLINE" : "STANDBY",
+                ui.pick("SYNC LINK", "连接状态"),
+                mConnected ? ui.pick("ONLINE", "已连接") : ui.pick("STANDBY", "待连接"),
                 mConnected ? ui.green : ui.red,
                 mConnected ? "豆包主进程已连接" : "弹起键盘后点刷新"), tileLpL);
         row1.addView(ui.telemetryTile(
-                "EN DIRECT",
-                mTriggersInjected ? ("52 / " + mEnCount) : ("OFF / " + mEnCount),
+                ui.pick("EN DIRECT", "英文直出"),
+                mTriggersInjected ? ("52 / " + mEnCount) : (ui.pick("OFF", "关闭") + " / " + mEnCount),
                 mTriggersInjected ? ui.accent : ui.muted,
                 "中切英拦截 " + mCnCount + " 次"), tileLpR);
         mContentContainer.addView(row1);
@@ -843,19 +884,21 @@ public class ConfigActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         r2lp.topMargin = ui.dp(8);
         row2.addView(ui.telemetryTile(
-                "TOPBAR SCALE",
+                ui.pick("TOPBAR SCALE", "顶栏比例"),
                 mShrinkTopBarCn ? (mTopBarScalePercent + "%") : "100%",
                 mShrinkTopBarCn ? ui.yellow : ui.muted,
                 "1234 切换 " + mSwCount + " 次"), tileLpL);
         row2.addView(ui.telemetryTile(
-                "OVERRIDES",
-                String.format(Locale.US, "%02d ACTIVE", mHiddenOverrides.size()),
+                ui.pick("OVERRIDES", "已覆写配置"),
+                ui.isEva()
+                        ? String.format(Locale.US, "%02d ACTIVE", mHiddenOverrides.size())
+                        : (mHiddenOverrides.size() + " 项"),
                 mHiddenOverrides.isEmpty() ? ui.muted : ui.accent,
-                "Gboard 语音: " + (mGboardRelayEnable ? "ON" : "OFF")), tileLpR);
+                "Gboard 语音: " + (mGboardRelayEnable ? "开" : "关")), tileLpR);
         mContentContainer.addView(row2, r2lp);
 
         // 实时状态明细卡片
-        mContentContainer.addView(ui.sectionHeader("子系统运行报告", "SUBSYSTEMS"));
+        mContentContainer.addView(ui.sectionHeader(ui.pick("子系统运行报告", "模块运行报告"), "SUBSYSTEMS"));
         LinearLayout statusCard = ui.card(mConnected ? ui.green : ui.red);
         TextView statusBody = ui.mono(
                 "LINK     : " + (mConnected ? "ACTIVE (com.bytedance.android.doubaoime)" : "STANDBY") + "\n"
@@ -872,14 +915,14 @@ public class ConfigActivity extends Activity {
         btnRow.setOrientation(LinearLayout.HORIZONTAL);
         btnRow.setPadding(0, ui.dp(2), 0, ui.dp(8));
 
-        TextView refreshBtn = ui.chip("SYNC", ui.accentSoft, ui.accent, ui.accent);
+        TextView refreshBtn = ui.chip(ui.pick("SYNC", "刷新"), ui.accentSoft, ui.accent, ui.accent);
         refreshBtn.setOnClickListener(v -> sendQuery());
         LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp1.rightMargin = ui.dp(8);
         btnRow.addView(refreshBtn, lp1);
 
-        TextView pushBtn = ui.chip("PUSH CFG", ui.surface, ui.text, ui.borderBright);
+        TextView pushBtn = ui.chip(ui.pick("PUSH CFG", "推送配置"), ui.surface, ui.text, ui.borderBright);
         pushBtn.setOnClickListener(v -> {
             persistAndPush();
             Toast.makeText(this, "已重新推送全量配置到豆包进程", Toast.LENGTH_SHORT).show();
@@ -889,20 +932,20 @@ public class ConfigActivity extends Activity {
         lp2.rightMargin = ui.dp(8);
         btnRow.addView(pushBtn, lp2);
 
-        TextView restartStatusBtn = ui.chip("REBOOT", ui.accentSoft, ui.accent, ui.accent);
+        TextView restartStatusBtn = ui.chip(ui.pick("REBOOT", "重启"), ui.accentSoft, ui.accent, ui.accent);
         restartStatusBtn.setOnClickListener(v -> triggerRestartScopedApps(restartStatusBtn));
         LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp3.rightMargin = ui.dp(8);
         btnRow.addView(restartStatusBtn, lp3);
 
-        TextView resetBtn = ui.chip("PURGE", ui.redSoft, ui.red, ui.red);
+        TextView resetBtn = ui.chip(ui.pick("PURGE", "重置"), ui.redSoft, ui.red, ui.red);
         resetBtn.setOnClickListener(v -> ui.showConfirmDialog(
                 this,
                 "PURGE",
                 "重置全部隐藏配置",
                 "将所有引擎/本地/云控/隐私/调试隐藏配置恢复为「跟随默认」（保留第 1 页核心增强开关），确认继续？",
-                "EXECUTE // 确认重置",
+                ui.pick("EXECUTE // 确认重置", "确认重置"),
                 true,
                 () -> {
                     mHiddenOverrides.clear();
@@ -916,10 +959,13 @@ public class ConfigActivity extends Activity {
         mContentContainer.addView(statusCard);
 
         // 已覆写清单卡片
-        mContentContainer.addView(ui.sectionHeader("当前已覆写的隐藏配置", "[" + mHiddenOverrides.size() + "]"));
+        mContentContainer.addView(ui.sectionHeader("当前已覆写的隐藏配置",
+                ui.pick("[" + mHiddenOverrides.size() + "]", mHiddenOverrides.size() + " 项")));
         LinearLayout ovCard = ui.card();
         if (mHiddenOverrides.isEmpty()) {
-            TextView empty = ui.mono("CLEAN // 当前未覆写任何隐藏项，全部按原厂默认运行。", 11.5f, ui.muted, false);
+            TextView empty = ui.mono(
+                    ui.pick("CLEAN // 当前未覆写任何隐藏项，全部按原厂默认运行。", "当前未覆写任何隐藏项，全部按原厂默认运行。"),
+                    11.5f, ui.muted, false);
             empty.setPadding(0, ui.dp(10), 0, ui.dp(10));
             ovCard.addView(empty);
         } else {
@@ -936,7 +982,9 @@ public class ConfigActivity extends Activity {
         // 诊断轨迹
         mContentContainer.addView(ui.sectionHeader("实时日志流", "TRACE.LOG"));
         LinearLayout diagCard = ui.card();
-        TextView traceTv = ui.mono((mTrace == null || mTrace.isEmpty()) ? "// 暂无运行日志" : mTrace, 10.5f, ui.muted, false);
+        TextView traceTv = ui.mono(
+                (mTrace == null || mTrace.isEmpty()) ? ui.pick("// 暂无运行日志", "暂无运行日志") : mTrace,
+                10.5f, ui.muted, false);
         traceTv.setPadding(0, ui.dp(8), 0, ui.dp(8));
         diagCard.addView(traceTv);
         mContentContainer.addView(diagCard);
@@ -1192,9 +1240,9 @@ public class ConfigActivity extends Activity {
         if (tr != null) mTrace = tr;
 
         if (mConnected) {
-            mStatusBadge.setText("● ONLINE");
+            mStatusBadge.setText(ui.pick("● ONLINE", "已连接"));
             mStatusBadge.setTextColor(ui.green);
-            mStatusBadge.setBackground(ui.chamfer(ui.greenSoft, ui.green, 4));
+            mStatusBadge.setBackground(ui.rounded(ui.greenSoft, ui.green, 999));
         }
         renderTabs();
         renderCurrentPage();

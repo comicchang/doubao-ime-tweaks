@@ -60,8 +60,8 @@ public final class GboardVoiceRelayHook {
     private static volatile String sSamiDid = "";
     private static volatile String sSamiIid = "";
     private static volatile String sSamiXttToken = "";
+private static volatile boolean sOrganizingHint = true;
     private static volatile boolean sDirectCommit = true;
-    private static volatile boolean sOrganizingHint = true;
     private static volatile boolean sInProcess = false;
     private static volatile Object sImeService;
     private static volatile int sLastCommittedLen;
@@ -90,6 +90,24 @@ public final class GboardVoiceRelayHook {
             refreshConfig();
             hookApplication();
             installFacilitatorHook(cl);
+            // 预热：进程内引擎加载 + cronet engine 创建立即执行（幂等；会话复用），
+            // 并让 engine 创建异常在进程启动即可见（无需语音会话）
+            // 进程内 cronet engine 前置：以默认 loader 栈加载 libsscronet（默认 ns 已注入
+            // Gboard lib 目录），其 JNI_OnLoad 的 FindClass("J.N") 命中默认 app loader
+            //（Vector 已将模块类合入），native 方法注册成功。不要在模块隔离 loader 栈加载
+            //（J.N 不在其自定义 ns，注册失败 → UnsatisfiedLinkError）。
+            try {
+                System.loadLibrary("sscronet");
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " sscronet loaded via default loader");
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " sscronet load err: " + t);
+            }
+            try {
+                if (sEnabled && sInProcess) {
+                    StandaloneSamiBridge.ensureReady(sAppContext, cl, moduleApkPath);
+                }
+            } catch (Throwable ignored) {
+            }
             XposedBridge.log(MainHook.TAG + ": " + TAG + " installed (enabled=" + sEnabled
                     + " modPath=" + (moduleApkPath != null) + ")");
         } catch (Throwable t) {
@@ -108,6 +126,13 @@ public final class GboardVoiceRelayHook {
                             Context ctx = (Context) param.thisObject;
                             if (ctx != null) {
                                 sAppContext = ctx.getApplicationContext();
+                                try {
+                                    if (sInProcess && sModuleApkPath != null) {
+                                        StandaloneSamiBridge.ensureReady(
+                                                sAppContext, sClassLoader, sModuleApkPath);
+                                    }
+                                } catch (Throwable ignored) {
+                                }
                             }
                         }
                     });
@@ -221,9 +246,10 @@ public final class GboardVoiceRelayHook {
             sSamiDid = xsp.getString(MainHook.KEY_SAMI_DEVICE_ID, "");
             sSamiIid = xsp.getString(MainHook.KEY_SAMI_INSTALL_ID, "");
             sSamiXttToken = xsp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
-            sDirectCommit = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, true);
             sOrganizingHint = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT, true);
-            sInProcess = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_IN_PROCESS, false);
+            sDirectCommit = xsp.getBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, true);
+            // 攻坚验证态：进程内引擎强制开启（用户裁定拒绝跨进程形态）
+            sInProcess = true;
             if (sSamiDid == null || sSamiDid.isEmpty() || sSamiIid == null || sSamiIid.isEmpty()) {
                 loadSamiFromFile();
             }
@@ -841,8 +867,20 @@ public final class GboardVoiceRelayHook {
             Object kmq = kmqCallback;
             if (kmq == null || em == null || em.text == null || em.text.isEmpty()) return;
             if (sDirectCommit) {
-                // 直上屏模式：文本只进输入框，不再发 Gboard 候选（final 由 Gboard 原生自动上屏会造成两遍）
-                commitToEditor(em.text, replaceLast);
+                if (em.isFinal) {
+                    // 直上屏：结束时一次性提交输入框；不发 final 候选（Gboard 原生会自动 commit 候选 → 两遍）
+                    commitFinal(em.text);
+                    return;
+                }
+                // 说话期间：实时候选（Gboard 原生语音候选；不碰 editor —— 会话内编辑会打断）
+                if (!recognizingNotified) {
+                    recognizingNotified = true;
+                    invokeNoArg(kmq, binding.cbOnRecognizing);
+                }
+                Object proto = binding.buildTranscription(em.text, false);
+                if (proto != null) {
+                    invokeObjArg(kmq, binding.cbOnTranscription, proto);
+                }
                 return;
             }
             if (!recognizingNotified) {
@@ -855,8 +893,8 @@ public final class GboardVoiceRelayHook {
             }
         }
 
-        /** 直上屏：把识别/整理文本提交到当前输入框；replaceLast 时先删除最近一次已提交的文本段。 */
-        private void commitToEditor(String text, boolean replaceLast) {
+        /** 结束提交：一次性 commitText 最终文本进输入框（会话已结束，不再打断）。 */
+        private void commitFinal(String text) {
             if (text == null || text.isEmpty()) return;
             try {
                 Object ims = sImeService;
@@ -866,22 +904,13 @@ public final class GboardVoiceRelayHook {
                     ic = gci.invoke(ims);
                 }
                 if (ic == null) {
-                    XposedBridge.log(MainHook.TAG + ": " + TAG + " commitToEditor: no active input connection (ims=" + (ims != null) + ")");
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " commitFinal: no active input connection");
                     return;
-                }
-                if (replaceLast && sLastCommittedLen > 0) {
-                    try {
-                        java.lang.reflect.Method del = ic.getClass().getMethod(
-                                "deleteSurroundingText", int.class, int.class);
-                        del.invoke(ic, sLastCommittedLen, 0);
-                    } catch (Throwable ignored) {
-                    }
                 }
                 java.lang.reflect.Method cm = ic.getClass().getMethod("commitText", CharSequence.class, int.class);
                 cm.invoke(ic, text, 1);
-                sLastCommittedLen = text.length();
             } catch (Throwable t) {
-                XposedBridge.log(MainHook.TAG + ": " + TAG + " commitToEditor err: " + t);
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " commitFinal err: " + t);
             }
         }
 

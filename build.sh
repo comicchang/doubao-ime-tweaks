@@ -48,11 +48,17 @@ echo "== inject classes.dex"
 SAMI_LIBS_DIR="$ROOT/local_sami_libs/arm64-v8a"
 SECOND=""
 [ -f "$ROOT/local_sami_libs/vmsdk_classes3.dex" ] && SECOND="--second-dex $ROOT/local_sami_libs/vmsdk_classes3.dex"
+THIRD=""
+[ -f "$ROOT/local_sami_libs/ttnet_classes4.dex" ] && THIRD="--third-dex $ROOT/local_sami_libs/ttnet_classes4.dex"
+FOURTH=""
+[ -f "$ROOT/local_sami_libs/main_classes.dex" ] && FOURTH="--fourth-dex $ROOT/local_sami_libs/main_classes.dex"
+FIFTH=""
+[ -f "$ROOT/local_sami_libs/base_classes2.dex" ] && FIFTH="--fifth-dex $ROOT/local_sami_libs/base_classes2.dex"
 if [ -f "$SAMI_LIBS_DIR/libaudioeffect.so" ]; then
   echo "== bundling local standalone SAMICore native libs from $SAMI_LIBS_DIR"
-  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" --libs-dir "$SAMI_LIBS_DIR" $SECOND
+  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" --libs-dir "$SAMI_LIBS_DIR" $SECOND $THIRD $FOURTH $FIFTH
 else
-  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" $SECOND
+  python3 "$ROOT/inject_dex.py" "$OUT/base.apk" "$OUT/dex/classes.dex" $SECOND $THIRD $FOURTH $FIFTH
 fi
 
 echo "== zipalign + sign"

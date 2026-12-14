@@ -41,6 +41,10 @@ public final class StandaloneSamiBridge {
     }
 
     public static synchronized boolean ensureReady(Context appCtx, ClassLoader appClassLoader, String moduleApkPath) {
+        if (appCtx == null) {
+            // context 未就位：不置幂等标记，允许后续（baseContext 回调就位后）重试
+            return false;
+        }
         if (sInitAttempted) return sAvailable;
         sInitAttempted = true;
         try {
@@ -157,6 +161,61 @@ public final class StandaloneSamiBridge {
      *       appClassLoader 严格共享同一 {@code Class} 实例，零 {@code ClassCastException}。</li>
      * </ol>
      */
+    private static volatile boolean sCronetEngineInited;
+
+    /** 进程内自起 TTNet cronet engine（豆包进程同款；SAMICore inject 复用前提，消除 "ttnet use inject
+     *  mode, but not inited" 崩溃链）。全默认 builder（零必需 setter：UA/storage 均构造兜底），幂等。 */
+    private static void initCronetEngineIfNeeded(ClassLoader cl) {
+        if (sCronetEngineInited) return;
+        sCronetEngineInited = true;
+        Context ctx = sAppCtx;
+        if (ctx == null || cl == null) return;
+        try {
+            Class<?> g0Cls = Class.forName("com.ttnet.org.chromium.net.impl.g0", true, cl);
+            Class<?> builderCls = Class.forName("com.ttnet.org.chromium.net.g$a", true, cl);
+            Object builderImpl = g0Cls.getConstructor(Context.class, boolean.class)
+                    .newInstance(ctx, false);
+            try {
+                Class<?> loaderCls = Class.forName(
+                        "com.ttnet.org.chromium.net.impl.CronetLibraryLoader", true, cl);
+                for (java.lang.reflect.Method m : loaderCls.getDeclaredMethods()) {
+                    if ("a".equals(m.getName()) && m.getParameterCount() == 2
+                            && Context.class.isAssignableFrom(m.getParameterTypes()[0])) {
+                        m.invoke(null, ctx, builderImpl);
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+            try {
+                // 跳过库版本校验（107.0.5273.2），避免与宿主环境不一致
+                java.lang.reflect.Method y = builderImpl.getClass().getMethod("y", boolean.class);
+                y.invoke(builderImpl, true);
+            } catch (Throwable ignored) {
+            }
+            Object builder = builderCls.getConstructor(g0Cls).newInstance(builderImpl);
+            Object engine = builderCls.getMethod("c").invoke(builder);
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " cronet engine created: "
+                    + (engine != null ? engine.getClass().getName() : "null"));
+            try {
+                // 诊断：J.N 类加载器与 native 绑定（UnsatisfiedLinkError 排查）
+                Class<?> jn = Class.forName("J.N", true, cl);
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " J.N loader="
+                        + (jn.getClassLoader() != null ? jn.getClassLoader().toString() : "boot"));
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " J.N load err: " + t);
+            }
+        } catch (Throwable t) {
+            Throwable c = t;
+            StringBuilder sb = new StringBuilder("initCronetEngineIfNeeded err: " + t);
+            while (c != null) {
+                sb.append(" <- ").append(c.getClass().getName()).append(": ").append(c.getMessage());
+                c = c.getCause();
+            }
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " " + sb.toString());
+        }
+    }
+
     private static Class<?> loadRunnerWithIsolatedNativeNamespace(
             ClassLoader appClassLoader, String moduleApkPath, String libDir) {
         try {
@@ -180,12 +239,17 @@ public final class StandaloneSamiBridge {
                     return super.loadClass(name, resolve);
                 }
             };
+            sModuleClassLoader = samiCl;
+            // 进程内自起 TTNet cronet engine（SAMICore inject 复用前提；幂等）
+            initCronetEngineIfNeeded(samiCl);
             return Class.forName(RUNNER_CLASS, true, samiCl);
         } catch (Throwable t) {
             XposedBridge.log(MainHook.TAG + ": " + TAG + " loadRunnerWithIsolatedNativeNamespace err: " + t);
             return null;
         }
     }
+
+    private static ClassLoader sModuleClassLoader;
 
     public static String resolveNativeLibDir(Context ctx, String moduleApkPath) {
         if (moduleApkPath != null && !moduleApkPath.isEmpty()) {
