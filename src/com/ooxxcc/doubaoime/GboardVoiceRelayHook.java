@@ -276,19 +276,29 @@ public final class GboardVoiceRelayHook {
                 sPendingMicTap = false;
                 sMicLabel = null;
 
-                View leaf = findLeafAt(decor, x, y, 0);
-                if (leaf == null) return false;
                 resolveGboardIds(decor);
 
-                if (sTouchDiagCount < 8) {
-                    sTouchDiagCount++;
-                    MainHook.logTrace(TAG + " touchDown x=" + (int) x + " y=" + (int) y
-                            + " leaf=" + leaf.getClass().getSimpleName()
-                            + " id=" + resEntryName(leaf)
-                            + " pId=" + (leaf.getParent() instanceof View ? resEntryName((View) leaf.getParent()) : "null")
-                            + " desc=" + str(leaf.getContentDescription())
-                            + " size=" + leaf.getWidth() + "x" + leaf.getHeight());
+                // 优先直接按 Gboard 原生 ID 命中所有可见节点（穿透透明全屏手势/浮层兄弟容器！）
+                if (sInterceptMic && sHeaderVoiceId != 0
+                        && findVisibleViewByIdAt(decor, sHeaderVoiceId, x, y, 0) != null) {
+                    sPendingMicTap = true;
+                    sMicDownX = x;
+                    sMicDownY = y;
+                    sMicLabel = "key_pos_header_voice";
+                    MainHook.logTrace(TAG + " touchDown hit key_pos_header_voice at ("
+                            + (int) x + "," + (int) y + ")");
+                    return false;
                 }
+
+                if (sSpaceLongPress && sSpaceKeyId != 0
+                        && findVisibleViewByIdAt(decor, sSpaceKeyId, x, y, 0) != null) {
+                    startSpaceLongPress(decor, x, y, spaceSlop);
+                    return false;
+                }
+
+                // 兜底：若宿主版本改了资源 ID，再按叶节点特征回退
+                View leaf = findLeafAt(decor, x, y, 0);
+                if (leaf == null) return false;
 
                 if (sInterceptMic) {
                     String micHit = findMicLabelUpwards(leaf, decor, density);
@@ -303,23 +313,7 @@ public final class GboardVoiceRelayHook {
                 }
 
                 if (sSpaceLongPress && isSpacebarHit(leaf, decor, x, y, density)) {
-                    final long holdMs = sSpaceHoldMs;
-                    SPACE_GESTURE.onDown(x, y, SystemClock.uptimeMillis(), spaceSlop, holdMs);
-                    MainHook.logTrace(TAG + " touchDown hit spacebar holdMs=" + holdMs);
-                    final WeakReference<View> decorRef = new WeakReference<>(decor);
-                    final float downX = x;
-                    final float downY = y;
-                    sPendingSpaceHold = () -> {
-                        sPendingSpaceHold = null;
-                        if (!SPACE_GESTURE.onHoldTimeout(SystemClock.uptimeMillis())) return;
-                        View d = decorRef.get();
-                        if (d != null) {
-                            d.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-                            sendSyntheticCancel(d, downX, downY);
-                        }
-                        bridgeToDoubao("spaceLongPress");
-                    };
-                    MAIN.postDelayed(sPendingSpaceHold, holdMs);
+                    startSpaceLongPress(decor, x, y, spaceSlop);
                 }
                 return false;
 
@@ -391,6 +385,54 @@ public final class GboardVoiceRelayHook {
             sSynthesizingCancel = false;
             cancel.recycle();
         }
+    }
+
+    private static void startSpaceLongPress(View decor, float x, float y, float spaceSlop) {
+        final long holdMs = sSpaceHoldMs;
+        SPACE_GESTURE.onDown(x, y, SystemClock.uptimeMillis(), spaceSlop, holdMs);
+        MainHook.logTrace(TAG + " touchDown hit spacebar holdMs=" + holdMs
+                + " at (" + (int) x + "," + (int) y + ")");
+        final WeakReference<View> decorRef = new WeakReference<>(decor);
+        final float downX = x;
+        final float downY = y;
+        sPendingSpaceHold = () -> {
+            sPendingSpaceHold = null;
+            if (!SPACE_GESTURE.onHoldTimeout(SystemClock.uptimeMillis())) return;
+            View d = decorRef.get();
+            if (d != null) {
+                d.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+                sendSyntheticCancel(d, downX, downY);
+            }
+            bridgeToDoubao("spaceLongPress");
+        };
+        MAIN.postDelayed(sPendingSpaceHold, holdMs);
+    }
+
+    /**
+     * 遍历所有可见分支（不被透明全屏手势/浮层兄弟容器截断），查找命中 (winX, winY) 且 ID 匹配的视图。
+     */
+    private static View findVisibleViewByIdAt(View v, int targetId, float winX, float winY, int depth) {
+        if (v == null || depth > 32 || v.getVisibility() != View.VISIBLE || !v.isShown()) {
+            return null;
+        }
+        int w = v.getWidth();
+        int h = v.getHeight();
+        if (w <= 0 || h <= 0) return null;
+        if (v.getId() == targetId) {
+            int[] loc = new int[2];
+            v.getLocationInWindow(loc);
+            if (winX >= loc[0] && winX <= loc[0] + w && winY >= loc[1] && winY <= loc[1] + h) {
+                return v;
+            }
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = g.getChildCount() - 1; i >= 0; i--) {
+                View hit = findVisibleViewByIdAt(g.getChildAt(i), targetId, winX, winY, depth + 1);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
     }
 
     private static void resolveGboardIds(View decor) {
@@ -672,15 +714,15 @@ public final class GboardVoiceRelayHook {
 
             Method reflectMethod = injector.getDeclaredMethod(
                     "reflectModule", String.class, String.class, Class[].class, Object[].class);
+            // 仅在 afterHookedMethod 挂钩，且 initialize=false，绝不抢在 XGboard ImeUnlockHook 之前触发 <clinit>
             XposedBridge.hookMethod(reflectMethod, new XC_MethodHook() {
                 @Override
-                protected void beforeHookedMethod(MethodHookParam param) {
+                protected void afterHookedMethod(MethodHookParam param) {
                     if (param.args == null || param.args.length == 0) return;
                     if (!MIUI_BOTTOM_MANAGER.equals(param.args[0])) return;
                     tryHookBottomBarVoice();
                 }
             });
-            tryHookBottomBarVoice();
         } catch (Throwable t) {
             MainHook.logTrace(TAG + " hyper bottom bar unavailable: " + t.getMessage());
         }
@@ -697,7 +739,7 @@ public final class GboardVoiceRelayHook {
 
             Class<?> listener = Class.forName(
                     "com.miui.inputmethod.InputMethodBottomManager$MiuiVoiceInputListener",
-                    true, pluginCl);
+                    false, pluginCl);
             for (Method m : listener.getDeclaredMethods()) {
                 if (!"onClick".equals(m.getName())) continue;
                 m.setAccessible(true);
@@ -705,7 +747,7 @@ public final class GboardVoiceRelayHook {
                 hooked = true;
             }
 
-            Class<?> mgr = Class.forName(MIUI_BOTTOM_MANAGER, true, pluginCl);
+            Class<?> mgr = Class.forName(MIUI_BOTTOM_MANAGER, false, pluginCl);
             for (Method m : mgr.getDeclaredMethods()) {
                 if (!"voiceInput".equals(m.getName())) continue;
                 m.setAccessible(true);

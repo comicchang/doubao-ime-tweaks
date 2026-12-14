@@ -4,13 +4,17 @@ import android.content.Context;
 import android.content.res.Resources;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 
 /**
@@ -59,6 +63,14 @@ public final class TopBarController {
         @Override
         protected Integer initialValue() {
             return 0;
+        }
+    };
+
+    /** 标记当前是否正处于 InputViewRoot.P(...) 绕过父容器向候选栏直发合成触摸事件的路径。 */
+    private static final ThreadLocal<Boolean> sInSyntheticCandidateForward = new ThreadLocal<Boolean>() {
+        @Override
+        protected Boolean initialValue() {
+            return Boolean.FALSE;
         }
     };
 
@@ -126,8 +138,74 @@ public final class TopBarController {
         hookInputViewModel();
         hookInputViewRoot(cl);
         hookMainContainerTopBarScaling();
+        hookSyntheticCandidateTouch(cl);
         hookKeyboardViewMetrics();
         MainHook.logTrace("TopBarController uniform native-source hooks installed");
+    }
+
+    /**
+     * 修复豆包快速连打/多指切换时候选词点歪问题：
+     * {@code InputViewRoot.P(KeyboardView, FrameLayout, MotionEvent, int, int)} 会直接按窗口像素差
+     * 合成 {@link MotionEvent} 并调用 {@code frameLayout.dispatchTouchEvent}，绕过了父容器
+     * {@code keyboard_main_container_area} 对 {@code scaleX/scaleY} 的逆矩阵变换。
+     * 在该合成直发路径内将坐标按候选栏自身 {@code (scaleX, scaleY)} 还原到逻辑坐标系即可 1:1 精准命中。
+     */
+    private static void hookSyntheticCandidateTouch(ClassLoader cl) {
+        try {
+            Class<?> rootCls = XposedHelpers.findClass(
+                    "com.bytedance.android.input.keyboard.areacontrol.InputViewRoot", cl);
+            Class<?> kbdCls = sKeyboardViewClass;
+            int forwardHooked = 0;
+            for (Method m : rootCls.getDeclaredMethods()) {
+                Class<?>[] p = m.getParameterTypes();
+                if (p.length == 5
+                        && (kbdCls == null || p[0] == kbdCls)
+                        && FrameLayout.class.isAssignableFrom(p[1])
+                        && p[2] == MotionEvent.class
+                        && p[3] == int.class
+                        && p[4] == int.class) {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            sInSyntheticCandidateForward.set(Boolean.TRUE);
+                        }
+
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            sInSyntheticCandidateForward.set(Boolean.FALSE);
+                        }
+                    });
+                    forwardHooked++;
+                }
+            }
+
+            Class<?> hostCls = XposedHelpers.findClass(
+                    "com.bytedance.common_biz.tool_bar.view.views.CandidateToolbarHostLayout", cl);
+            XposedHelpers.findAndHookMethod(
+                    hostCls, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!Boolean.TRUE.equals(sInSyntheticCandidateForward.get())) return;
+                            if (!(param.thisObject instanceof View)) return;
+                            MotionEvent ev = (MotionEvent) param.args[0];
+                            if (ev == null) return;
+                            View v = (View) param.thisObject;
+                            float sx = v.getScaleX();
+                            float sy = v.getScaleY();
+                            if (sx > 0.05f && sx < 0.995f && sy > 0.05f && sy < 0.995f) {
+                                float px = v.getPivotX();
+                                float py = v.getPivotY();
+                                ev.setLocation((ev.getX() - px) / sx + px,
+                                        (ev.getY() - py) / sy + py);
+                            }
+                        }
+                    });
+            MainHook.logTrace("TopBarController synthetic candidate touch aligned: forwarders="
+                    + forwardHooked);
+        } catch (Throwable t) {
+            MainHook.logTrace("TopBarController hookSyntheticCandidateTouch err: " + t.getMessage());
+        }
     }
 
     private static void hookKeyboardViewMetrics() {
