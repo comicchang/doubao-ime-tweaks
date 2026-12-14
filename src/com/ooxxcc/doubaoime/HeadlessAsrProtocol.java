@@ -14,6 +14,7 @@ public final class HeadlessAsrProtocol {
     public static final String DOUBAO_PROVIDER_AUTHORITY = "com.bytedance.android.doubaoime.SecShareProviderAuthority";
     public static final String DOUBAO_PROVIDER_CLASS = "com.ss.android.account.share.data.write.provider.SecShareDataProvider";
     public static final String PROVIDER_METHOD_BIND = "com.ooxxcc.doubaoime.BIND_HEADLESS_ASR";
+    public static final String PROVIDER_METHOD_STOP = "com.ooxxcc.doubaoime.STOP_HEADLESS_ASR";
     /** 兜底静态 Receiver（仅作次选兼容）。 */
     public static final String DOUBAO_WAKE_RECEIVER = "com.xiaomi.push.service.receivers.MIPushMessageHandler";
 

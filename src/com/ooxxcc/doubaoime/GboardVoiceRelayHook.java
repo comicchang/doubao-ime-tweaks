@@ -641,10 +641,33 @@ public final class GboardVoiceRelayHook {
             interruptAudioThread();
             Messenger host = sHostMessenger;
             if (hostStarted && host != null) {
-                sendSimpleToHost(host, HeadlessAsrProtocol.MSG_STOP);
+                dispatchStopToHost(host);
                 scheduleStopGraceTimeout();
             } else {
                 finishNormally();
+            }
+        }
+
+        private void dispatchStopToHost(final Messenger host) {
+            final ContentProviderClient client = this.providerClient;
+            if (client != null && sIpcHandler != null) {
+                // 优先走同步 ContentProvider.call 发送停止信号，避免系统省电冻结吞掉 oneway Messenger
+                sIpcHandler.post(() -> {
+                    try {
+                        Bundle reply = client.call(
+                                HeadlessAsrProtocol.PROVIDER_METHOD_STOP,
+                                String.valueOf(sessionId),
+                                null);
+                        if (reply != null) {
+                            return;
+                        }
+                    } catch (Throwable t) {
+                        XposedBridge.log(MainHook.TAG + ": " + TAG + " provider stop err: " + t.getMessage());
+                    }
+                    sendSimpleToHost(host, HeadlessAsrProtocol.MSG_STOP);
+                });
+            } else {
+                sendSimpleToHost(host, HeadlessAsrProtocol.MSG_STOP);
             }
         }
 
@@ -652,7 +675,10 @@ public final class GboardVoiceRelayHook {
             cancelStopGraceTimeout();
             stopGraceTask = () -> {
                 if (running && !finishedNotified) {
-                    XposedBridge.log(MainHook.TAG + ": " + TAG + " stop grace timeout session=" + sessionId);
+                    XposedBridge.log(MainHook.TAG + ": " + TAG + " stop grace timeout session=" + sessionId
+                            + (tracker.hasEmittedAny()
+                            ? ""
+                            : " (no text emitted — check if OEM/HyperOS freezer froze com.bytedance.android.doubaoime; set battery policy to noRestrict)"));
                     finishNormally();
                 }
             };

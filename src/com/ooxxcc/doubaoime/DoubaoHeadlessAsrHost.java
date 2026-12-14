@@ -106,7 +106,9 @@ public final class DoubaoHeadlessAsrHost {
                                 return;
                             }
                             Object methodObj = param.args[0];
-                            if (!HeadlessAsrProtocol.PROVIDER_METHOD_BIND.equals(methodObj)) {
+                            boolean isBind = HeadlessAsrProtocol.PROVIDER_METHOD_BIND.equals(methodObj);
+                            boolean isStop = HeadlessAsrProtocol.PROVIDER_METHOD_STOP.equals(methodObj);
+                            if (!isBind && !isStop) {
                                 return;
                             }
                             ContentProvider provider = (ContentProvider) param.thisObject;
@@ -121,18 +123,29 @@ public final class DoubaoHeadlessAsrHost {
                                     || callingUid == 0
                                     || callingUid == 2000;
                             if (!allowed) {
-                                MainHook.logTrace(TAG + " provider bind rejected caller=" + callingPkg
+                                MainHook.logTrace(TAG + " provider call rejected caller=" + callingPkg
                                         + " uid=" + callingUid);
                                 param.setResult(null);
                                 return;
                             }
                             ensureWorker();
+                            int sessionId = parseIntSafe(param.args[1]);
+                            if (isStop) {
+                                Message stopMsg = Message.obtain(null, HeadlessAsrProtocol.MSG_STOP, sessionId, 0);
+                                sWorkerHandler.sendMessage(stopMsg);
+                                Bundle reply = new Bundle();
+                                reply.putInt(HeadlessAsrProtocol.EXTRA_SESSION_ID, sessionId);
+                                param.setResult(reply);
+                                MainHook.logTrace(TAG + " provider stop caller=" + callingPkg
+                                        + " session=" + sessionId);
+                                return;
+                            }
                             Bundle reply = new Bundle();
                             reply.putParcelable(HeadlessAsrProtocol.EXTRA_HOST_MESSENGER, sHostMessenger);
-                            reply.putInt(HeadlessAsrProtocol.EXTRA_SESSION_ID, parseIntSafe(param.args[1]));
+                            reply.putInt(HeadlessAsrProtocol.EXTRA_SESSION_ID, sessionId);
                             param.setResult(reply);
                             MainHook.logTrace(TAG + " provider bound caller=" + callingPkg
-                                    + " session=" + param.args[1]);
+                                    + " session=" + sessionId);
                         }
                     });
             MainHook.logTrace(TAG + " bind provider hooked: " + HeadlessAsrProtocol.DOUBAO_PROVIDER_AUTHORITY);

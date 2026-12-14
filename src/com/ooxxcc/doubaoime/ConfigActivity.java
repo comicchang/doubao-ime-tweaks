@@ -396,7 +396,7 @@ public class ConfigActivity extends Activity {
         TextView hint = ui.text(
                 "100% 保留 Gboard 原生界面、动画与空格滑动光标，不切输入法、不在键盘之间跳来跳去。"
                         + "点击 Gboard 原生麦克风时自动通过 ContentProvider 静默解冻豆包底层 IAsr/SAMICore 引擎并实时回传上屏。"
-                        + "需在 Vector/LSPosed 中同时勾选 Gboard 与豆包两个作用域，修改后点右上角「REBOOT」生效。",
+                        + "需在 Vector/LSPosed 同时勾选 Gboard 与豆包，且在 HyperOS/MIUI 上将豆包省电策略设为「无限制」以防录音 5 秒后被系统冻结断网。",
                 11.5f, ui.muted, false);
         hint.setPadding(0, ui.dp(8), 0, ui.dp(8));
         card.addView(hint);
@@ -406,8 +406,64 @@ public class ConfigActivity extends Activity {
                 "启用 Gboard + 豆包无头语音引擎",
                 "开启后接管 Gboard 底层 SpeechRecognitionFacilitator，保留全部原生按键与 UI。",
                 mGboardRelayEnable, MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE));
+        card.addView(ui.divider());
+
+        LinearLayout bgRow = new LinearLayout(this);
+        bgRow.setOrientation(LinearLayout.HORIZONTAL);
+        bgRow.setGravity(Gravity.CENTER_VERTICAL);
+        bgRow.setPadding(0, ui.dp(10), 0, ui.dp(10));
+
+        LinearLayout bgCol = new LinearLayout(this);
+        bgCol.setOrientation(LinearLayout.VERTICAL);
+        bgCol.addView(ui.text("解除豆包后台冻结（HyperOS 必开）", 13.5f, ui.text, true));
+        TextView bgDesc = ui.text(
+                "一键将豆包输入法写入 PowerKeeper 无限制 + Doze 白名单，防止 Greezer 冻结并断开语音 WebSocket",
+                11f, ui.muted, false);
+        bgDesc.setPadding(0, ui.dp(2), 0, 0);
+        bgCol.addView(bgDesc);
+        bgRow.addView(bgCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView unfreezeBtn = ui.chip("UNFREEZE", ui.accentSoft, ui.accent, ui.accent);
+        LinearLayout.LayoutParams uflp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uflp.leftMargin = ui.dp(8);
+        unfreezeBtn.setOnClickListener(v -> triggerUnfreezeDoubao(unfreezeBtn));
+        bgRow.addView(unfreezeBtn, uflp);
+        card.addView(bgRow);
 
         mContentContainer.addView(card);
+    }
+
+    private void triggerUnfreezeDoubao(final TextView btn) {
+        btn.setEnabled(false);
+        btn.setText("APPLYING...");
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                String cmd = "content update --uri content://com.miui.powerkeeper.configure/userTable"
+                        + " --where \"pkgName='" + MainHook.TARGET_PKG + "'\" --bind bgControl:s:noRestrict;"
+                        + " dumpsys deviceidle whitelist +" + MainHook.TARGET_PKG;
+                Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+                ok = (p.waitFor() == 0);
+            } catch (Throwable ignored) {
+            }
+            final boolean success = ok;
+            runOnUiThread(() -> {
+                btn.setEnabled(true);
+                btn.setText(success ? "NO_RESTRICT" : "UNFREEZE");
+                if (success) {
+                    Toast.makeText(this, "已解除豆包后台冻结（PowerKeeper 无限制 + Doze 白名单）", Toast.LENGTH_LONG).show();
+                } else {
+                    Toast.makeText(this, "未获取 Root，请在系统应用信息中将豆包省电策略手动设为「无限制」", Toast.LENGTH_LONG).show();
+                    try {
+                        Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                android.net.Uri.parse("package:" + MainHook.TARGET_PKG));
+                        startActivity(i);
+                    } catch (Throwable ignored) {
+                    }
+                }
+            });
+        }, "unfreeze-doubao").start();
     }
 
     private View gboardRelayRow(String badge, int color, String title, String desc,
