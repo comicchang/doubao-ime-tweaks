@@ -108,15 +108,15 @@ public final class DoubaoHeadlessAsrHost {
 
     private static void hookWakeReceiver(ClassLoader cl) {
         try {
-            Class<?> rxCls = XposedHelpers.findClass(HeadlessAsrProtocol.DOUBAO_WAKE_RECEIVER, cl);
-            XposedHelpers.findAndHookMethod(
-                    rxCls,
-                    "onReceive",
-                    Context.class,
-                    Intent.class,
+            final Class<?> rxCls = XposedHelpers.findClass(HeadlessAsrProtocol.DOUBAO_WAKE_RECEIVER, cl);
+            // MIPushMessageHandler 的 onReceive 声明在父类 PushMessageReceiver 上，需通过 getMethod 沿继承链查找
+            Method onReceive = rxCls.getMethod("onReceive", Context.class, Intent.class);
+            XposedBridge.hookMethod(
+                    onReceive,
                     new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
+                            if (!rxCls.isInstance(param.thisObject)) return;
                             Intent intent = (Intent) param.args[1];
                             if (intent == null) return;
                             if (HeadlessAsrProtocol.ACTION_HEADLESS_ASR_BIND.equals(intent.getAction())) {
@@ -126,7 +126,8 @@ public final class DoubaoHeadlessAsrHost {
                             }
                         }
                     });
-            MainHook.logTrace(TAG + " wake receiver hooked: " + HeadlessAsrProtocol.DOUBAO_WAKE_RECEIVER);
+            MainHook.logTrace(TAG + " wake receiver hooked: "
+                    + onReceive.getDeclaringClass().getName() + ".onReceive");
         } catch (Throwable t) {
             MainHook.logTrace(TAG + " hookWakeReceiver err: " + t);
         }

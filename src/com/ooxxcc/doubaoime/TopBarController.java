@@ -2,11 +2,13 @@ package com.ooxxcc.doubaoime;
 
 import android.content.Context;
 import android.content.res.Resources;
+import android.graphics.Matrix;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.FrameLayout;
 
 import java.lang.ref.WeakReference;
@@ -53,6 +55,7 @@ public final class TopBarController {
 
     private static volatile WeakReference<View> sRootRef = new WeakReference<>(null);
     private static volatile WeakReference<ViewGroup> sMainContainerRef = new WeakReference<>(null);
+    private static volatile WeakReference<View> sCandidateBarRef = new WeakReference<>(null);
     private static volatile Class<?> sInputViewModelClass;
     private static volatile Class<?> sKeyboardViewClass;
     private static volatile Field sFieldIsLand;
@@ -66,11 +69,14 @@ public final class TopBarController {
         }
     };
 
-    /** 标记当前是否正处于 InputViewRoot.P(...) 绕过父容器向候选栏直发合成触摸事件的路径。 */
-    private static final ThreadLocal<Boolean> sInSyntheticCandidateForward = new ThreadLocal<Boolean>() {
+    /**
+     * 标记当前是否正处于 KeyboardView -> native_candidate_bar 绕过父容器直发触摸事件的路径
+     * （覆盖 l0.onTouch 单指主路径与 InputViewRoot.P 多指辅路径，使用可重入深度计数）。
+     */
+    private static final ThreadLocal<Integer> sSyntheticForwardDepth = new ThreadLocal<Integer>() {
         @Override
-        protected Boolean initialValue() {
-            return Boolean.FALSE;
+        protected Integer initialValue() {
+            return 0;
         }
     };
 
@@ -144,14 +150,42 @@ public final class TopBarController {
     }
 
     /**
-     * 修复豆包快速连打/多指切换时候选词点歪问题：
-     * {@code InputViewRoot.P(KeyboardView, FrameLayout, MotionEvent, int, int)} 会直接按窗口像素差
-     * 合成 {@link MotionEvent} 并调用 {@code frameLayout.dispatchTouchEvent}，绕过了父容器
-     * {@code keyboard_main_container_area} 对 {@code scaleX/scaleY} 的逆矩阵变换。
-     * 在该合成直发路径内将坐标按候选栏自身 {@code (scaleX, scaleY)} 还原到逻辑坐标系即可 1:1 精准命中。
+     * 修复候选栏缩放后触摸区域与视觉错位问题：
+     * 豆包在 {@code InputViewRoot.addKeyboardView} 中将 {@code KeyboardView.bringToFront()}
+     * 置于 {@code native_candidate_bar} 之上，再通过 {@code KeyboardView.setOnTouchListener(l0)}
+     * 拦截落在候选栏区域的触摸并直接调用 {@code frameLayout.dispatchTouchEvent(...)}，
+     * 既绕过了父容器 {@code keyboard_main_container_area} 对 {@code scaleX/scaleY} 的逆矩阵变换，
+     * 又按未缩放的 {@code frameLayout.getWidth()/getHeight()} 做命中判定（导致点歪与抢占首行按键）。
+     *
+     * 此处做两层精确对齐：
+     * 1. 包装 {@code KeyboardView} 的 {@code OnTouchListener}：在按下落入“逻辑宽高内、可见缩放宽高外”
+     *    的溢出带时直接放行给 {@code KeyboardView}；其余事件进入直发深度计数。
+     * 2. 在 {@code CandidateToolbarHostLayout.dispatchTouchEvent} 中对直发路径收到的事件施加
+     *    {@code scale(1/sx, 1/sy)} 逆变换，覆盖全部触点与历史采样，与视觉 1:1 像素对齐。
      */
     private static void hookSyntheticCandidateTouch(ClassLoader cl) {
         try {
+            XposedHelpers.findAndHookMethod(
+                    View.class,
+                    "setOnTouchListener",
+                    View.OnTouchListener.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            if (sKeyboardViewClass == null || !sKeyboardViewClass.isInstance(param.thisObject)) {
+                                return;
+                            }
+                            Object arg = param.args[0];
+                            if (!(arg instanceof View.OnTouchListener)) {
+                                return;
+                            }
+                            if (arg instanceof ScaledCandidateForwardingListener) {
+                                return;
+                            }
+                            param.args[0] = new ScaledCandidateForwardingListener((View.OnTouchListener) arg);
+                        }
+                    });
+
             Class<?> rootCls = XposedHelpers.findClass(
                     "com.bytedance.android.input.keyboard.areacontrol.InputViewRoot", cl);
             Class<?> kbdCls = sKeyboardViewClass;
@@ -168,12 +202,12 @@ public final class TopBarController {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            sInSyntheticCandidateForward.set(Boolean.TRUE);
+                            sSyntheticForwardDepth.set(sSyntheticForwardDepth.get() + 1);
                         }
 
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
-                            sInSyntheticCandidateForward.set(Boolean.FALSE);
+                            sSyntheticForwardDepth.set(Math.max(0, sSyntheticForwardDepth.get() - 1));
                         }
                     });
                     forwardHooked++;
@@ -186,25 +220,119 @@ public final class TopBarController {
                     hostCls, "dispatchTouchEvent", MotionEvent.class, new XC_MethodHook() {
                         @Override
                         protected void beforeHookedMethod(MethodHookParam param) {
-                            if (!Boolean.TRUE.equals(sInSyntheticCandidateForward.get())) return;
+                            if (sSyntheticForwardDepth.get() <= 0) return;
                             if (!(param.thisObject instanceof View)) return;
                             MotionEvent ev = (MotionEvent) param.args[0];
                             if (ev == null) return;
                             View v = (View) param.thisObject;
                             float sx = v.getScaleX();
                             float sy = v.getScaleY();
-                            if (sx > 0.05f && sx < 0.995f && sy > 0.05f && sy < 0.995f) {
-                                float px = v.getPivotX();
-                                float py = v.getPivotY();
-                                ev.setLocation((ev.getX() - px) / sx + px,
-                                        (ev.getY() - py) / sy + py);
+                            if (ScaledTouchGeometry.isScaled(sx, sy)) {
+                                float invX = 1.0f / ScaledTouchGeometry.effectiveScale(sx);
+                                float invY = 1.0f / ScaledTouchGeometry.effectiveScale(sy);
+                                Matrix inv = new Matrix();
+                                inv.setScale(invX, invY);
+                                ev.transform(inv);
                             }
                         }
                     });
             MainHook.logTrace("TopBarController synthetic candidate touch aligned: forwarders="
-                    + forwardHooked);
+                    + forwardHooked + " + kbdTouchWrapper");
         } catch (Throwable t) {
             MainHook.logTrace("TopBarController hookSyntheticCandidateTouch err: " + t.getMessage());
+        }
+    }
+
+    private static final class ScaledCandidateForwardingListener implements View.OnTouchListener {
+        private final View.OnTouchListener mDelegate;
+        private final int[] mKbdLoc = new int[2];
+        private final int[] mBarLoc = new int[2];
+        private boolean mPrimaryForwarded = false;
+
+        ScaledCandidateForwardingListener(View.OnTouchListener delegate) {
+            this.mDelegate = delegate;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent event) {
+            if (event == null) {
+                return mDelegate.onTouch(v, null);
+            }
+            int action = event.getActionMasked();
+            View bar = resolveCandidateBar(v);
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (isPointerInOverhang(v, bar, event, 0)) {
+                    if (mPrimaryForwarded) {
+                        MotionEvent cancel = MotionEvent.obtain(event);
+                        cancel.setAction(MotionEvent.ACTION_CANCEL);
+                        try {
+                            callDelegateWithDepth(v, cancel);
+                        } finally {
+                            cancel.recycle();
+                        }
+                    }
+                    mPrimaryForwarded = false;
+                    return false;
+                }
+                boolean handled = callDelegateWithDepth(v, event);
+                mPrimaryForwarded = handled;
+                return handled;
+            }
+            if (action == MotionEvent.ACTION_POINTER_DOWN && !mPrimaryForwarded) {
+                int idx = event.getActionIndex();
+                if (idx >= 0 && idx < event.getPointerCount()
+                        && isPointerInOverhang(v, bar, event, idx)) {
+                    return false;
+                }
+            }
+            boolean handled = callDelegateWithDepth(v, event);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                mPrimaryForwarded = false;
+            }
+            return handled;
+        }
+
+        private boolean callDelegateWithDepth(View v, MotionEvent event) {
+            sSyntheticForwardDepth.set(sSyntheticForwardDepth.get() + 1);
+            try {
+                return mDelegate.onTouch(v, event);
+            } finally {
+                sSyntheticForwardDepth.set(Math.max(0, sSyntheticForwardDepth.get() - 1));
+            }
+        }
+
+        private boolean isPointerInOverhang(View kbd, View bar, MotionEvent event, int pointerIndex) {
+            if (bar == null || bar.getVisibility() != View.VISIBLE
+                    || !bar.isAttachedToWindow() || bar.getWidth() <= 0 || bar.getHeight() <= 0) {
+                return false;
+            }
+            float sx = bar.getScaleX();
+            float sy = bar.getScaleY();
+            if (!ScaledTouchGeometry.isScaled(sx, sy)) {
+                return false;
+            }
+            kbd.getLocationInWindow(mKbdLoc);
+            bar.getLocationInWindow(mBarLoc);
+            float localX = event.getX(pointerIndex) + mKbdLoc[0] - mBarLoc[0];
+            float localY = event.getY(pointerIndex) + mKbdLoc[1] - mBarLoc[1];
+            return ScaledTouchGeometry.isInScaledOverhang(
+                    localX, localY, bar.getWidth(), bar.getHeight(), sx, sy);
+        }
+
+        private View resolveCandidateBar(View kbd) {
+            View cached = sCandidateBarRef.get();
+            if (cached != null && cached.isAttachedToWindow()) {
+                return cached;
+            }
+            ViewParent p = kbd.getParent();
+            if (p instanceof View) {
+                View found = findByIdName((View) p, "native_candidate_bar");
+                if (found != null) {
+                    sCandidateBarRef = new WeakReference<>(found);
+                    return found;
+                }
+            }
+            return cached;
         }
     }
 
@@ -360,6 +488,9 @@ public final class TopBarController {
                         }
                     }
                     View bar = findByIdName(root, "native_candidate_bar");
+                    if (bar != null) {
+                        sCandidateBarRef = new WeakReference<>(bar);
+                    }
                     KeyboardPaddingAndGestureController.bindViews(root, mainContainer, bar);
                 }
 
@@ -370,6 +501,9 @@ public final class TopBarController {
                     syncLayout(root, param.method.getName());
                     ViewGroup mainContainer = sMainContainerRef.get();
                     View bar = findByIdName(root, "native_candidate_bar");
+                    if (bar != null) {
+                        sCandidateBarRef = new WeakReference<>(bar);
+                    }
                     KeyboardPaddingAndGestureController.bindViews(root, mainContainer, bar);
                 }
             };
@@ -639,6 +773,7 @@ public final class TopBarController {
             View bar = findByIdName(root, "native_candidate_bar");
             if (boardArea == null || mainContainer == null || bar == null) return;
             sMainContainerRef = new WeakReference<>(mainContainer);
+            sCandidateBarRef = new WeakReference<>(bar);
 
             boolean useEditor = Boolean.TRUE.equals(XposedHelpers.callMethod(root, "c0"));
             float childScale = getActiveBarScale();

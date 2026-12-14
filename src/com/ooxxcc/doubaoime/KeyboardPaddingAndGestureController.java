@@ -287,7 +287,7 @@ public final class KeyboardPaddingAndGestureController {
     private static int resolveTopBarHeightPx(ViewGroup container) {
         View bar = sCandidateBarRef.get();
         if (bar != null && bar.getHeight() > 0) {
-            return bar.getHeight();
+            return ScaledTouchGeometry.visualDimensionPx(bar.getHeight(), bar.getScaleY());
         }
         int cached = TopBarController.getLastTargetBarHeightPx();
         if (cached > 0) return cached;
