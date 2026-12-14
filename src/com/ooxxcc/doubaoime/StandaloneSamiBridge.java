@@ -171,13 +171,19 @@ public final class StandaloneSamiBridge {
         Context ctx = sAppCtx;
         if (ctx == null || cl == null) return;
         try {
-            Class<?> g0Cls = Class.forName("com.ttnet.org.chromium.net.impl.g0", true, cl);
-            Class<?> builderCls = Class.forName("com.ttnet.org.chromium.net.g$a", true, cl);
-            Object builderImpl = g0Cls.getConstructor(Context.class, boolean.class)
-                    .newInstance(ctx, false);
+            // 豆包进程实证的引擎创建最小切片（N5 对照）：
+            // CronetEngineBuilderImpl(ctx) → CronetLibraryLoader.a(ctx, builder)[装载+版本校验]
+            // → new CronetUrlRequestContext(builder)[N.Mmo_MQVE 创建 native context → 写全局槽]
+            // com/tgen 未混淆类已在打包 dex；J.N（JNI 桥）同 loader，默认栈加载 libsscronet 已触发
+            // JNI_OnLoad RegisterNatives("J/N") 绑定。
+            ClassLoader cl2 = cl;
+            Class<?> builderImplCls = Class.forName(
+                    "com.ttnet.org.chromium.net.impl.CronetEngineBuilderImpl", true, cl2);
+            Object builderImpl = builderImplCls.getConstructor(Context.class)
+                    .newInstance(ctx);
             try {
                 Class<?> loaderCls = Class.forName(
-                        "com.ttnet.org.chromium.net.impl.CronetLibraryLoader", true, cl);
+                        "com.ttnet.org.chromium.net.impl.CronetLibraryLoader", true, cl2);
                 for (java.lang.reflect.Method m : loaderCls.getDeclaredMethods()) {
                     if ("a".equals(m.getName()) && m.getParameterCount() == 2
                             && Context.class.isAssignableFrom(m.getParameterTypes()[0])) {
@@ -185,21 +191,17 @@ public final class StandaloneSamiBridge {
                         break;
                     }
                 }
-            } catch (Throwable ignored) {
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG
+                        + " CronetLibraryLoader-a err: " + t);
             }
-            try {
-                // 跳过库版本校验（107.0.5273.2），避免与宿主环境不一致
-                java.lang.reflect.Method y = builderImpl.getClass().getMethod("y", boolean.class);
-                y.invoke(builderImpl, true);
-            } catch (Throwable ignored) {
-            }
-            Object builder = builderCls.getConstructor(g0Cls).newInstance(builderImpl);
-            Object engine = builderCls.getMethod("c").invoke(builder);
-            XposedBridge.log(MainHook.TAG + ": " + TAG + " cronet engine created: "
+            Class<?> ctxCls = Class.forName(
+                    "com.ttnet.org.chromium.net.impl.CronetUrlRequestContext", true, cl2);
+            Object engine = ctxCls.getConstructor(builderImplCls).newInstance(builderImpl);
+            XposedBridge.log(MainHook.TAG + ": " + TAG + " cronet context created: "
                     + (engine != null ? engine.getClass().getName() : "null"));
             try {
-                // 诊断：J.N 类加载器与 native 绑定（UnsatisfiedLinkError 排查）
-                Class<?> jn = Class.forName("J.N", true, cl);
+                Class<?> jn = Class.forName("J.N", true, cl2);
                 XposedBridge.log(MainHook.TAG + ": " + TAG + " J.N loader="
                         + (jn.getClassLoader() != null ? jn.getClassLoader().toString() : "boot"));
             } catch (Throwable t) {

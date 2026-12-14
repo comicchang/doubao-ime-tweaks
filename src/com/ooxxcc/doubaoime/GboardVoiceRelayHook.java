@@ -103,6 +103,15 @@ private static volatile boolean sOrganizingHint = true;
                 XposedBridge.log(MainHook.TAG + ": " + TAG + " sscronet load err: " + t);
             }
             try {
+                // 进程内发布全局 cronet 引擎槽（libttnet_publish.so 的 JNI_OnLoad 执行
+                // dlopen+Cronet_Engine_Create+flag 清零+StartWithParams 序列），
+                // 使 SAMICore initEngine 的 CanStartWithParams 命中 -> 进程内直跑（不依赖豆包进程）
+                System.loadLibrary("ttnet_publish");
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " ttnet_publish loaded");
+            } catch (Throwable t) {
+                XposedBridge.log(MainHook.TAG + ": " + TAG + " ttnet_publish load err: " + t);
+            }
+            try {
                 if (sEnabled && sInProcess) {
                     StandaloneSamiBridge.ensureReady(sAppContext, cl, moduleApkPath);
                 }
