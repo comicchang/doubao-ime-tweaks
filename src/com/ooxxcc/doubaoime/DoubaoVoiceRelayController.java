@@ -38,10 +38,12 @@ public final class DoubaoVoiceRelayController {
 
     private static final String TAG = "DoubaoVoiceRelay";
 
-    private static final String MIUI_VOICE_ACTION = "miui.intent.action.START_IME_VOICE_INPUT";
-
-    private static final long CONSUME_DELAY_MS = 100L;
-    private static final long FALLBACK_CLICK_DELAY_MS = 350L;
+    private static final long CONSUME_DELAY_MS = 180L;
+    private static final int KEY_START_SPEECH = 6;
+    private static final int KEY_STOP_SPEECH = 7;
+    private static final int KEY_STOP_RECORD = 33;
+    private static final int KEY_STOP_SPEECH_WAIT = 36;
+    private static final int KEY_STOP_ASR_SEND = 41;
     private static final long QUIET_CHECK_DELAY_MS = VoiceRelayState.QUIET_RETURN_DEBOUNCE_MS + 50L;
 
     private static final String[] VOICE_VIEW_MARKERS = {
@@ -247,8 +249,7 @@ public final class DoubaoVoiceRelayController {
         MainHook.logTrace(TAG + " relay session start return=" + returnImeId
                 + " trigger=" + triggerSource + " autoReturn=" + sAutoReturn);
 
-        sendVoiceBroadcast(svc);
-        scheduleFallbackClick(sSessionGen);
+        startDoubaoNativeSpeech(svc);
     }
 
     private static boolean readAutoReturn(InputMethodService svc) {
@@ -272,108 +273,34 @@ public final class DoubaoVoiceRelayController {
         return true;
     }
 
-    private static void sendVoiceBroadcast(InputMethodService svc) {
+    /**
+     * 直接调用豆包原生 {@code KeyboardJni.DoFunctionKey(KEY_START_SPEECH=6, "tool")}
+     * 拉起豆包点击式语音界面并开始录音（避免发送豆包不监听的 MIUI 广播或误点底栏造成闪烁）。
+     */
+    private static void startDoubaoNativeSpeech(InputMethodService svc) {
         try {
-            Intent i = new Intent(MIUI_VOICE_ACTION);
-            i.setPackage(MainHook.TARGET_PKG);
-            i.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-            svc.sendBroadcast(i);
-            MainHook.logTrace(TAG + " voice broadcast sent");
-        } catch (Throwable t) {
-            MainHook.logTrace(TAG + " voice broadcast err: " + t.getMessage());
-        }
-    }
-
-    // ------------------------------------------------------------ fallback click
-
-    private static void scheduleFallbackClick(final int gen) {
-        MainHook.getMainHandler().postDelayed(() -> {
-            if (!sSessionActive || gen != sSessionGen || sFallbackClicked) return;
-            if (STATE.hasCommittedText()) return;
-            Integer now = currentBoardType(serviceClassLoader());
-            if (sBaseBoardType == null || now == null) {
-                MainHook.logTrace(TAG + " board type unobservable, skip fallback");
+            Class<?> jni = sJniClass;
+            if (jni == null && svc != null) {
+                jni = XposedHelpers.findClass(
+                        "com.bytedance.android.doubaoime.KeyboardJni",
+                        svc.getClass().getClassLoader());
+                sJniClass = jni;
+            }
+            if (jni == null) {
+                MainHook.logTrace(TAG + " KeyboardJni missing, cannot start speech");
                 return;
             }
-            if (!now.equals(sBaseBoardType)) {
-                MainHook.logTrace(TAG + " voice panel launched by broadcast, skip fallback");
-                return;
-            }
-            sFallbackClicked = true;
-            View root = imeRootView();
-            View button = findVoiceButton(root);
-            if (button == null) {
-                MainHook.logTrace(TAG + " fallback voice button not found");
-                return;
-            }
+            int startKey = KEY_START_SPEECH;
             try {
-                button.performClick();
-                MainHook.logTrace(TAG + " fallback voice button clicked");
-            } catch (Throwable t) {
-                MainHook.logTrace(TAG + " fallback click err: " + t.getMessage());
+                startKey = jni.getField("KEY_START_SPEECH").getInt(null);
+            } catch (Throwable ignored) {
             }
-        }, FALLBACK_CLICK_DELAY_MS);
-    }
-
-    private static ClassLoader serviceClassLoader() {
-        InputMethodService svc = sServiceRef.get();
-        return svc == null ? null : svc.getClass().getClassLoader();
-    }
-
-    private static View imeRootView() {
-        InputMethodService svc = sServiceRef.get();
-        if (svc == null) return null;
-        try {
-            if (svc.getWindow() == null || svc.getWindow().getWindow() == null) return null;
-            return svc.getWindow().getWindow().getDecorView();
-        } catch (Throwable ignored) {
-            return null;
+            XposedHelpers.callStaticMethod(jni, "DoFunctionKey", startKey, "tool");
+            MainHook.logTrace(TAG + " native speech started via KeyboardJni.DoFunctionKey("
+                    + startKey + ", tool)");
+        } catch (Throwable t) {
+            MainHook.logTrace(TAG + " native DoFunctionKey err: " + t);
         }
-    }
-
-    private static View findVoiceButton(View root) {
-        if (root == null) return null;
-        return scanVoiceButton(root, 0, new int[]{400});
-    }
-
-    private static View scanVoiceButton(View v, int depth, int[] budget) {
-        if (v == null || depth > 12 || budget[0] <= 0) return null;
-        budget[0]--;
-        if (v.getVisibility() == View.VISIBLE && v.isShown() && v.isClickable()
-                && isVoiceLabel(v)) {
-            return v;
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup g = (ViewGroup) v;
-            for (int i = 0; i < g.getChildCount(); i++) {
-                View hit = scanVoiceButton(g.getChildAt(i), depth + 1, budget);
-                if (hit != null) return hit;
-            }
-        }
-        return null;
-    }
-
-    private static boolean isVoiceLabel(View v) {
-        String desc = v.getContentDescription() == null
-                ? null : v.getContentDescription().toString();
-        if (matchesVoice(desc)) return true;
-        try {
-            int id = v.getId();
-            if (id != View.NO_ID) {
-                return matchesVoice(v.getResources().getResourceEntryName(id));
-            }
-        } catch (Throwable ignored) {
-        }
-        return false;
-    }
-
-    private static boolean matchesVoice(String s) {
-        if (s == null || s.isEmpty()) return false;
-        String lower = s.toLowerCase(Locale.ROOT);
-        for (String marker : VOICE_VIEW_MARKERS) {
-            if (lower.contains(marker)) return true;
-        }
-        return false;
     }
 
     // ----------------------------------------------------------- text commits
@@ -458,18 +385,61 @@ public final class DoubaoVoiceRelayController {
         }
         sJniClass = jni;
         for (Method m : jni.getDeclaredMethods()) {
-            if (!"onKeyboardBoardTypeChanged".equals(m.getName())) continue;
-            try {
-                m.setAccessible(true);
-                XposedBridge.hookMethod(m, new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        if (!sSessionActive || !STATE.hasCommittedText()) return;
-                        STATE.onVoicePanelClosed(SystemClock.uptimeMillis());
-                        maybeReturn(sSessionGen);
-                    }
-                });
-            } catch (Throwable ignored) {
+            String mn = m.getName();
+            if ("onKeyboardBoardTypeChanged".equals(mn)) {
+                try {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!sSessionActive || !STATE.hasCommittedText()) return;
+                            STATE.onVoicePanelClosed(SystemClock.uptimeMillis());
+                            maybeReturn(sSessionGen);
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            } else if ("DoFunctionKey".equals(mn) && m.getParameterTypes().length == 2
+                    && m.getParameterTypes()[0] == int.class) {
+                try {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!sSessionActive) return;
+                            int code = (Integer) param.args[0];
+                            if (code == KEY_STOP_SPEECH || code == KEY_STOP_RECORD
+                                    || code == KEY_STOP_SPEECH_WAIT || code == KEY_STOP_ASR_SEND) {
+                                final int gen = sSessionGen;
+                                MainHook.getMainHandler().postDelayed(() -> {
+                                    if (!sSessionActive || gen != sSessionGen) return;
+                                    if (STATE.hasCommittedText()) {
+                                        STATE.onVoicePanelClosed(SystemClock.uptimeMillis());
+                                        maybeReturn(gen);
+                                    }
+                                }, 260L);
+                            }
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
+            } else if ("AsrStopCommand".equals(mn)) {
+                try {
+                    m.setAccessible(true);
+                    XposedBridge.hookMethod(m, new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (!sSessionActive || !STATE.hasCommittedText()) return;
+                            final int gen = sSessionGen;
+                            MainHook.getMainHandler().postDelayed(() -> {
+                                if (!sSessionActive || gen != sSessionGen) return;
+                                STATE.onVoicePanelClosed(SystemClock.uptimeMillis());
+                                maybeReturn(gen);
+                            }, 260L);
+                        }
+                    });
+                } catch (Throwable ignored) {
+                }
             }
         }
     }

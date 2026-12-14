@@ -105,6 +105,9 @@ public final class GboardVoiceRelayHook {
     private static float sMicDownY = 0f;
     private static String sMicLabel = null;
     private static int sTouchDiagCount = 0;
+    private static int sHeaderVoiceId = 0;
+    private static int sSpaceKeyId = 0;
+    private static boolean sIdsResolved = false;
 
     private GboardVoiceRelayHook() {
     }
@@ -275,6 +278,17 @@ public final class GboardVoiceRelayHook {
 
                 View leaf = findLeafAt(decor, x, y, 0);
                 if (leaf == null) return false;
+                resolveGboardIds(decor);
+
+                if (sTouchDiagCount < 8) {
+                    sTouchDiagCount++;
+                    MainHook.logTrace(TAG + " touchDown x=" + (int) x + " y=" + (int) y
+                            + " leaf=" + leaf.getClass().getSimpleName()
+                            + " id=" + resEntryName(leaf)
+                            + " pId=" + (leaf.getParent() instanceof View ? resEntryName((View) leaf.getParent()) : "null")
+                            + " desc=" + str(leaf.getContentDescription())
+                            + " size=" + leaf.getWidth() + "x" + leaf.getHeight());
+                }
 
                 if (sInterceptMic) {
                     String micHit = findMicLabelUpwards(leaf, decor, density);
@@ -283,10 +297,7 @@ public final class GboardVoiceRelayHook {
                         sMicDownX = x;
                         sMicDownY = y;
                         sMicLabel = micHit;
-                        if (sTouchDiagCount < 6) {
-                            sTouchDiagCount++;
-                            MainHook.logTrace(TAG + " touchDown hit mic=" + micHit);
-                        }
+                        MainHook.logTrace(TAG + " touchDown hit mic=" + micHit);
                         return false;
                     }
                 }
@@ -294,10 +305,7 @@ public final class GboardVoiceRelayHook {
                 if (sSpaceLongPress && isSpacebarHit(leaf, decor, x, y, density)) {
                     final long holdMs = sSpaceHoldMs;
                     SPACE_GESTURE.onDown(x, y, SystemClock.uptimeMillis(), spaceSlop, holdMs);
-                    if (sTouchDiagCount < 6) {
-                        sTouchDiagCount++;
-                        MainHook.logTrace(TAG + " touchDown hit spacebar holdMs=" + holdMs);
-                    }
+                    MainHook.logTrace(TAG + " touchDown hit spacebar holdMs=" + holdMs);
                     final WeakReference<View> decorRef = new WeakReference<>(decor);
                     final float downX = x;
                     final float downY = y;
@@ -385,8 +393,22 @@ public final class GboardVoiceRelayHook {
         }
     }
 
+    private static void resolveGboardIds(View decor) {
+        if (sIdsResolved || decor == null) return;
+        sIdsResolved = true;
+        try {
+            sHeaderVoiceId = decor.getResources().getIdentifier(
+                    "key_pos_header_voice", "id", MainHook.GBOARD_PKG);
+            sSpaceKeyId = decor.getResources().getIdentifier(
+                    "key_pos_space", "id", MainHook.GBOARD_PKG);
+            MainHook.logTrace(TAG + " resolved gboard ids voice=" + sHeaderVoiceId
+                    + " space=" + sSpaceKeyId);
+        } catch (Throwable ignored) {
+        }
+    }
+
     private static View findLeafAt(View v, float winX, float winY, int depth) {
-        if (v == null || depth > 16 || v.getVisibility() != View.VISIBLE || !v.isShown()) {
+        if (v == null || depth > 32 || v.getVisibility() != View.VISIBLE || !v.isShown()) {
             return null;
         }
         int[] loc = new int[2];
@@ -409,13 +431,21 @@ public final class GboardVoiceRelayHook {
     }
 
     /**
-     * 从命中叶节点向上查最多 3 层，识别 Gboard 顶部工具栏/键盘内麦克风按钮（排除超大容器）。
+     * 从命中叶节点向上查最多 6 层，优先命中 Gboard 原生 {@code key_pos_header_voice}，
+     * 同时排除 HyperOS 底栏（{@code input_bottom_layout_*} 已由 {@code MiuiVoiceInputListener} 专属接管）。
      */
     private static String findMicLabelUpwards(View leaf, View decor, float density) {
         float maxW = 140f * density;
         float maxH = 110f * density;
         View cur = leaf;
-        for (int step = 0; step < 4 && cur != null && cur != decor; step++) {
+        for (int step = 0; step < 6 && cur != null && cur != decor; step++) {
+            String entry = resEntryName(cur);
+            if (entry != null && entry.startsWith("input_bottom_layout")) {
+                return null;
+            }
+            if (sHeaderVoiceId != 0 && cur.getId() == sHeaderVoiceId) {
+                return "key_pos_header_voice";
+            }
             if (cur.getWidth() > 0 && cur.getWidth() <= maxW
                     && cur.getHeight() > 0 && cur.getHeight() <= maxH) {
                 String label = voiceViewLabel(cur);
@@ -429,8 +459,8 @@ public final class GboardVoiceRelayHook {
 
     /**
      * 判定命中控件是否为 Gboard 空格键：
-     * 1) 向上最多 3 层，尺寸符合单键范围（高 <= 95dp，宽 >= 高 * 1.8，宽占窗口 24%~75%）；
-     * 2) 明确命中空格文案/资源名，或位于底部行居中区域（兼容 Gboard 多语言把空格文案写成"英语"/"拼音"）。
+     * 1) 优先精确命中 Gboard 原生资源 ID {@code key_pos_space}；
+     * 2) 其次匹配空格文案/资源名或底部居中横条几何特征（兼容多语言文案）。
      */
     private static boolean isSpacebarHit(View leaf, View decor, float winX, float winY, float density) {
         int decorW = decor.getWidth();
@@ -438,7 +468,10 @@ public final class GboardVoiceRelayHook {
         if (decorW <= 0 || decorH <= 0) return false;
         float maxKeyH = 95f * density;
         View cur = leaf;
-        for (int step = 0; step < 4 && cur != null && cur != decor; step++) {
+        for (int step = 0; step < 6 && cur != null && cur != decor; step++) {
+            if (sSpaceKeyId != 0 && cur.getId() == sSpaceKeyId) {
+                return true;
+            }
             int w = cur.getWidth();
             int h = cur.getHeight();
             if (h > 0 && h <= maxKeyH && w >= h * 1.8f
@@ -452,7 +485,6 @@ public final class GboardVoiceRelayHook {
                 cur.getLocationInWindow(loc);
                 float cx = loc[0] + w * 0.5f;
                 float cy = loc[1] + h * 0.5f;
-                // 底部键盘区域居中横条（且不是语音/回车/删除等功能键）
                 if (cx >= decorW * 0.30f && cx <= decorW * 0.70f
                         && cy >= decorH * 0.72f
                         && voiceViewLabel(cur) == null) {
