@@ -68,7 +68,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     public static final String MODULE_PKG = "com.ooxxcc.doubaoime";
     public static final String TARGET_PKG = "com.bytedance.android.doubaoime";
-    public static final String GBOARD_PKG = "com.google.android.inputmethod.latin";
     public static final String TAG = "DoubaoImeTweaks";
 
     public static final String ACTION_QUERY_STATE = "com.ooxxcc.doubaoime.QUERY_STATE";
@@ -91,20 +90,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     public static final String KEY_FOLDABLE_NATIVE_SPLIT = HiddenConfigSpec.KEY_FOLDABLE_NATIVE_SPLIT;
     public static final String KEY_HIDDEN_OVERRIDES_JSON = "hidden_overrides_json";
 
-    /** Gboard ↔ 豆包语音桥接：总开关默认关闭，零意外副作用。 */
-    public static final String KEY_GBOARD_VOICE_RELAY_ENABLE = "gboard_voice_relay_enable";
-    public static final String KEY_GBOARD_VOICE_IN_PROCESS = "gboard_voice_in_process";
-    public static final String KEY_GBOARD_VOICE_DIRECT_COMMIT = "gboard_voice_direct_commit";
-    public static final String KEY_GBOARD_VOICE_ORGANIZING_HINT = "gboard_voice_organizing_hint";
-    public static final String KEY_GBOARD_VOICE_INTERCEPT_MIC = "gboard_voice_intercept_mic";
-    public static final String KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR = "gboard_voice_intercept_hyper_bar";
-    public static final String KEY_GBOARD_VOICE_SPACE_LONGPRESS = "gboard_voice_space_longpress";
-    public static final String KEY_GBOARD_VOICE_SPACE_HOLD_MS = "gboard_voice_space_hold_ms";
-    public static final String KEY_GBOARD_VOICE_AUTO_RETURN = "gboard_voice_auto_return";
-    public static final String KEY_SAMI_DEVICE_ID = "sami_device_id";
-    public static final String KEY_SAMI_INSTALL_ID = "sami_install_id";
-    public static final String KEY_SAMI_X_TT_TOKEN = "sami_x_tt_token";
-    public static final String ACTION_VOICE_RELAY_ARM = "com.ooxxcc.doubaoime.ACTION_VOICE_RELAY_ARM";
     private static final String PREF_NAME = "doubao_ime_tweaks_prefs";
     private static final String MODULE_CACHE_VER = "1.4";
 
@@ -212,11 +197,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        // Gboard 仅挂载语音桥接拦截（不加载豆包专属 JNI/皮肤 Hook）
-        if (GBOARD_PKG.equals(lpparam.packageName)) {
-            GboardVoiceRelayHook.installHooks(lpparam.classLoader, sModulePath);
-            return;
-        }
         if (!TARGET_PKG.equals(lpparam.packageName)) return;
         // 仅在主进程（IME 服务所在进程）安装 Hook
         if (!TARGET_PKG.equals(lpparam.processName)) return;
@@ -231,7 +211,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         KeyboardPaddingAndGestureController.installHooks();
         FoldableSplitController.installHooks(lpparam.classLoader);
         HiddenConfigHook.installHooks(lpparam.classLoader);
-        DoubaoHeadlessAsrHost.installHooks(lpparam.classLoader);
     }
 
     private void hookApplication(ClassLoader cl) {
@@ -246,7 +225,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                             if (ctx != null) {
                                 Context appCtx = ctx.getApplicationContext();
                                 initContext(appCtx);
-                                DoubaoHeadlessAsrHost.registerDynamicReceiver(appCtx);
                                 if (needsSkinOverlay()) {
                                     ensureAssetOverlay(ctx.getAssets(), "App.onCreate");
                                 }

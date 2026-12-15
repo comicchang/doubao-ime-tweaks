@@ -71,20 +71,6 @@ public class ConfigActivity extends Activity {
     private boolean mSwipeDismissTopBar = true;
     private boolean mFoldableNativeSplit = true;
 
-    // Gboard ↔ 豆包语音桥接
-    private boolean mGboardRelayEnable = false;
-    private boolean mGboardRelayMic = true;
-    private boolean mGboardRelayHyperBar = true;
-    private boolean mGboardDirectCommit = true;
-    private boolean mGboardOrganizingHint = true;
-    private boolean mGboardInProcess = false;
-    private boolean mGboardRelaySpaceLongPress = true;
-    private int mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.DEFAULT_HOLD_MS;
-    private boolean mGboardRelayAutoReturn = true;
-    private String mSamiDid = "";
-    private String mSamiIid = "";
-    private String mSamiXttToken = "";
-
     // 隐藏配置覆写表（仅存非 __DEFAULT__ 的键）
     private final LinkedHashMap<String, String> mHiddenOverrides = new LinkedHashMap<>();
 
@@ -238,7 +224,7 @@ public class ConfigActivity extends Activity {
             topBar.addView(mStatusBadge);
             topArea.addView(topBar);
 
-            TextView sub = ui.text("体验增强、Gboard 无头语音与全部隐藏配置", 12.5f, ui.muted, false);
+            TextView sub = ui.text("体验增强与全部隐藏配置", 12.5f, ui.muted, false);
             sub.setPadding(0, ui.dp(2), 0, ui.dp(2));
             topArea.addView(sub);
         }
@@ -370,11 +356,6 @@ public class ConfigActivity extends Activity {
             return;
         }
 
-        // 语音与 AI 页顶部：Gboard 语音桥接卡片
-        if (mCurrentPage == HiddenConfigSpec.PAGE_VOICE_AI) {
-            renderGboardRelayCard();
-        }
-
         // 分页说明提示卡片
         renderPageIntroBanner(mCurrentPage);
 
@@ -428,210 +409,6 @@ public class ConfigActivity extends Activity {
         tv.setPadding(0, 0, 0, ui.dp(6));
         card.addView(tv);
         mContentContainer.addView(card, clp);
-    }
-
-    /** 「语音与 AI」页顶部的 Gboard 原生界面 + 豆包无头语音引擎接入卡片。 */
-    private void renderGboardRelayCard() {
-        mContentContainer.addView(ui.sectionHeader(
-                ui.pick("GBOARD 无头语音引擎", "Gboard 豆包语音引擎"), "HEADLESS.ASR"));
-        LinearLayout card = ui.card(ui.green);
-
-        boolean samiBundled = StandaloneSamiBridge.resolveNativeLibDir(this, getApplicationInfo().sourceDir) != null;
-
-        TextView modeTag = ui.mono(
-                samiBundled
-                        ? ui.pick("ENGINE // 进程内独立 SAMICore 就绪", "进程内独立 SAMICore 就绪")
-                        : ui.pick("ENGINE // 跨进程无头豆包语音模式", "跨进程无头豆包语音模式"),
-                ui.isEva() ? 9.5f : 12.5f, samiBundled ? ui.green : ui.accent, true);
-        modeTag.setPadding(0, ui.dp(6), 0, ui.dp(2));
-        card.addView(modeTag);
-
-        String modeHint = samiBundled
-                ? "当前 APK 已内置独立 SAMICore 引擎（Gboard 进程内直跑，零冻结、零跨进程，导入 DID 后可直接卸载豆包输入法）。"
-                : "当前为轻量开源构建（跨进程唤醒豆包模式）。在 HyperOS/MIUI 上需点下方 UNFREEZE 放行防冻结与关联自启动，或运行 scripts/extract_sami_local.sh 打包独立内核。";
-        TextView hint = ui.text(
-                "100% 保留 Gboard 原生界面、动画与空格滑动光标，不切输入法、不在键盘之间跳来跳去。"
-                        + modeHint,
-                11.5f, ui.muted, false);
-        hint.setPadding(0, ui.dp(4), 0, ui.dp(8));
-        card.addView(hint);
-        card.addView(ui.divider());
-
-        card.addView(gboardRelayRow("ASR", ui.green,
-                "启用 Gboard + 豆包无头语音引擎",
-                "开启后接管 Gboard 底层 SpeechRecognitionFacilitator，保留全部原生按键与 UI。",
-                mGboardRelayEnable, MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE));
-        card.addView(ui.divider());
-        card.addView(gboardRelayRow("PROC", ui.red,
-                "进程内直跑引擎（开发中，易崩）",
-                "默认关闭：TTNet 传输引擎移植未完成，开启后进程内引擎会崩溃。稳定形态为豆包进程引擎。",
-                mGboardInProcess, MainHook.KEY_GBOARD_VOICE_IN_PROCESS));
-        card.addView(ui.divider());
-        card.addView(gboardRelayRow("ORG", ui.yellow,
-                "整理中…状态提示",
-                "AI 润色期间候选区实时显示整理进度与中间稿。",
-                mGboardOrganizingHint, MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT));
-        card.addView(ui.divider());
-
-        // 独立内核 DID 导入行
-        LinearLayout didRow = new LinearLayout(this);
-        didRow.setOrientation(LinearLayout.HORIZONTAL);
-        didRow.setGravity(Gravity.CENTER_VERTICAL);
-        didRow.setPadding(0, ui.dp(10), 0, ui.dp(10));
-
-        LinearLayout didCol = new LinearLayout(this);
-        didCol.setOrientation(LinearLayout.VERTICAL);
-        String engineTag = samiBundled ? "独立内核就绪（免豆包）" : "未打包独立 .so（跨进程模式）";
-        didCol.addView(ui.text("独立 SAMI 引擎与设备 DID · " + engineTag, 13.5f,
-                samiBundled ? ui.green : ui.text, true));
-        String didPreview = (mSamiDid != null && mSamiDid.length() >= 8)
-                ? ("已保存 DID: " + mSamiDid.substring(0, 4) + "****" + mSamiDid.substring(mSamiDid.length() - 4) + "（可直接卸载豆包）")
-                : "尚未导入豆包设备 DID（免登录即可云端识别与 AI 润色，点右侧一键提取）";
-        TextView didDesc = ui.text(didPreview, 11f, ui.muted, false);
-        didDesc.setPadding(0, ui.dp(2), 0, 0);
-        didCol.addView(didDesc);
-        didRow.addView(didCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView importBtn = ui.chip(ui.pick("IMPORT DID", "导入 DID"), ui.greenSoft, ui.green, ui.green);
-        LinearLayout.LayoutParams idlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        idlp.leftMargin = ui.dp(8);
-        importBtn.setOnClickListener(v -> triggerImportSamiDid(importBtn));
-        didRow.addView(importBtn, idlp);
-        card.addView(didRow);
-        card.addView(ui.divider());
-
-        LinearLayout bgRow = new LinearLayout(this);
-        bgRow.setOrientation(LinearLayout.HORIZONTAL);
-        bgRow.setGravity(Gravity.CENTER_VERTICAL);
-        bgRow.setPadding(0, ui.dp(10), 0, ui.dp(10));
-
-        LinearLayout bgCol = new LinearLayout(this);
-        bgCol.setOrientation(LinearLayout.VERTICAL);
-        bgCol.addView(ui.text("解除豆包后台冻结与关联拦截（跨进程兜底用）", 13.5f, ui.text, true));
-        TextView bgDesc = ui.text(
-                "一键放行 PowerKeeper 无限制 + Doze 白名单 + MIUI 自启动/关联启动（10008/10053）",
-                11f, ui.muted, false);
-        bgDesc.setPadding(0, ui.dp(2), 0, 0);
-        bgCol.addView(bgDesc);
-        bgRow.addView(bgCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        TextView unfreezeBtn = ui.chip(ui.pick("UNFREEZE", "解除冻结"), ui.accentSoft, ui.accent, ui.accent);
-        LinearLayout.LayoutParams uflp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        uflp.leftMargin = ui.dp(8);
-        unfreezeBtn.setOnClickListener(v -> triggerUnfreezeDoubao(unfreezeBtn));
-        bgRow.addView(unfreezeBtn, uflp);
-        card.addView(bgRow);
-
-        mContentContainer.addView(card);
-    }
-
-    private void triggerImportSamiDid(final TextView btn) {
-        btn.setEnabled(false);
-        btn.setText("READING...");
-        new Thread(() -> {
-            String did = "";
-            String iid = "";
-            try {
-                String cmd = "cat /data/user/0/" + MainHook.TARGET_PKG + "/shared_prefs/applog_stats.xml 2>/dev/null";
-                Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
-                java.io.BufferedReader br = new java.io.BufferedReader(
-                        new java.io.InputStreamReader(p.getInputStream()));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = br.readLine()) != null) {
-                    sb.append(line).append('\n');
-                }
-                p.waitFor();
-                String xml = sb.toString();
-                did = extractXmlStringValue(xml, "device_id");
-                iid = extractXmlStringValue(xml, "install_id");
-            } catch (Throwable ignored) {
-            }
-            final String foundDid = did;
-            final String foundIid = (iid != null && !iid.isEmpty()) ? iid : did;
-            runOnUiThread(() -> {
-                btn.setEnabled(true);
-                btn.setText("IMPORT DID");
-                if (foundDid != null && !foundDid.isEmpty()) {
-                    mSamiDid = foundDid;
-                    mSamiIid = foundIid;
-                    persistAndPush();
-                    renderCurrentPage();
-                    Toast.makeText(this, "已导入豆包设备 DID/IID，重启 Gboard 后即可免豆包独立运行", Toast.LENGTH_LONG).show();
-                } else {
-                    Toast.makeText(this, "未读取到豆包 applog_stats.xml（需 Root 且豆包已初始化过一次）", Toast.LENGTH_LONG).show();
-                }
-            });
-        }, "import-sami-did").start();
-    }
-
-    private static String extractXmlStringValue(String xml, String key) {
-        if (xml == null || key == null) return "";
-        String needle = "name=\"" + key + "\">";
-        int idx = xml.indexOf(needle);
-        if (idx < 0) return "";
-        int start = idx + needle.length();
-        int end = xml.indexOf('<', start);
-        if (end <= start) return "";
-        return xml.substring(start, end).trim();
-    }
-
-    private void triggerUnfreezeDoubao(final TextView btn) {
-        btn.setEnabled(false);
-        btn.setText("APPLYING...");
-        new Thread(() -> {
-            boolean ok = false;
-            try {
-                String cmd = "content update --uri content://com.miui.powerkeeper.configure/userTable"
-                        + " --where \"pkgName='" + MainHook.TARGET_PKG + "'\" --bind bgControl:s:noRestrict;"
-                        + " dumpsys deviceidle whitelist +" + MainHook.TARGET_PKG + ";"
-                        + " appops set " + MainHook.TARGET_PKG + " 10008 allow;"
-                        + " appops set " + MainHook.TARGET_PKG + " 10053 allow";
-                Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
-                ok = (p.waitFor() == 0);
-            } catch (Throwable ignored) {
-            }
-            final boolean success = ok;
-            runOnUiThread(() -> {
-                btn.setEnabled(true);
-                btn.setText(success ? "NO_RESTRICT" : "UNFREEZE");
-                if (success) {
-                    Toast.makeText(this, "已放行豆包无限制省电、Doze 白名单及自启动/关联启动", Toast.LENGTH_LONG).show();
-                } else {
-                    Toast.makeText(this, "未获取 Root，请在系统应用信息中将豆包省电策略手动设为「无限制」并允许关联启动", Toast.LENGTH_LONG).show();
-                    try {
-                        Intent i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                                android.net.Uri.parse("package:" + MainHook.TARGET_PKG));
-                        startActivity(i);
-                    } catch (Throwable ignored) {
-                    }
-                }
-            });
-        }, "unfreeze-doubao").start();
-    }
-
-    private View gboardRelayRow(String badge, int color, String title, String desc,
-                                boolean checked, final String key) {
-        Switch sw = new Switch(this);
-        sw.setChecked(checked);
-        sw.setOnCheckedChangeListener((b, isChecked) -> {
-            setGboardRelayFlag(key, isChecked);
-            persistAndPush();
-        });
-        return ui.switchRow(badge, color, title, desc, sw);
-    }
-
-    private void setGboardRelayFlag(String key, boolean v) {
-        if (MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE.equals(key)) mGboardRelayEnable = v;
-        else if (MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC.equals(key)) mGboardRelayMic = v;
-        else if (MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR.equals(key)) mGboardRelayHyperBar = v;
-        else if (MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS.equals(key)) mGboardRelaySpaceLongPress = v;
-        else if (MainHook.KEY_GBOARD_VOICE_AUTO_RETURN.equals(key)) mGboardRelayAutoReturn = v;
-        else if (MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT.equals(key)) mGboardDirectCommit = v;
-        else if (MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT.equals(key)) mGboardOrganizingHint = v;
-        else if (MainHook.KEY_GBOARD_VOICE_IN_PROCESS.equals(key)) mGboardInProcess = v;
     }
 
     private void renderPrivacyPresetBar() {
@@ -894,7 +671,7 @@ public class ConfigActivity extends Activity {
                         ? String.format(Locale.US, "%02d ACTIVE", mHiddenOverrides.size())
                         : (mHiddenOverrides.size() + " 项"),
                 mHiddenOverrides.isEmpty() ? ui.muted : ui.accent,
-                "Gboard 语音: " + (mGboardRelayEnable ? "开" : "关")), tileLpR);
+                "中文直出 " + mCnCount + " 次"), tileLpR);
         mContentContainer.addView(row2, r2lp);
 
         // 实时状态明细卡片
@@ -1136,19 +913,6 @@ public class ConfigActivity extends Activity {
         mKeyboardBottomPaddingDp = sp.getInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, 0);
         mSwipeDismissTopBar = sp.getBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, true);
         mFoldableNativeSplit = sp.getBoolean(MainHook.KEY_FOLDABLE_NATIVE_SPLIT, true);
-        mGboardRelayEnable = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, false);
-        mGboardRelayMic = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, true);
-        mGboardRelayHyperBar = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, true);
-        mGboardRelaySpaceLongPress = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, true);
-        mGboardRelaySpaceHoldMs = SpacebarVoiceGesture.clampHoldMs(sp.getInt(
-                MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, SpacebarVoiceGesture.DEFAULT_HOLD_MS));
-        mGboardRelayAutoReturn = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, true);
-        mGboardDirectCommit = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, true);
-        mGboardOrganizingHint = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT, true);
-        mGboardInProcess = sp.getBoolean(MainHook.KEY_GBOARD_VOICE_IN_PROCESS, false);
-        mSamiDid = sp.getString(MainHook.KEY_SAMI_DEVICE_ID, "");
-        mSamiIid = sp.getString(MainHook.KEY_SAMI_INSTALL_ID, "");
-        mSamiXttToken = sp.getString(MainHook.KEY_SAMI_X_TT_TOKEN, "");
         importOverridesJson(sp.getString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, "{}"));
     }
 
@@ -1172,18 +936,6 @@ public class ConfigActivity extends Activity {
                 .putInt(MainHook.KEY_KEYBOARD_BOTTOM_PADDING_DP, mKeyboardBottomPaddingDp)
                 .putBoolean(MainHook.KEY_SWIPE_DISMISS_TOPBAR, mSwipeDismissTopBar)
                 .putBoolean(MainHook.KEY_FOLDABLE_NATIVE_SPLIT, mFoldableNativeSplit)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_RELAY_ENABLE, mGboardRelayEnable)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_MIC, mGboardRelayMic)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_INTERCEPT_HYPER_BAR, mGboardRelayHyperBar)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_SPACE_LONGPRESS, mGboardRelaySpaceLongPress)
-                .putInt(MainHook.KEY_GBOARD_VOICE_SPACE_HOLD_MS, mGboardRelaySpaceHoldMs)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_AUTO_RETURN, mGboardRelayAutoReturn)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_DIRECT_COMMIT, mGboardDirectCommit)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_ORGANIZING_HINT, mGboardOrganizingHint)
-                .putBoolean(MainHook.KEY_GBOARD_VOICE_IN_PROCESS, mGboardInProcess)
-                .putString(MainHook.KEY_SAMI_DEVICE_ID, mSamiDid != null ? mSamiDid : "")
-                .putString(MainHook.KEY_SAMI_INSTALL_ID, mSamiIid != null ? mSamiIid : "")
-                .putString(MainHook.KEY_SAMI_X_TT_TOKEN, mSamiXttToken != null ? mSamiXttToken : "")
                 .putString(MainHook.KEY_HIDDEN_OVERRIDES_JSON, exportOverridesJson())
                 .commit();
     }
@@ -1202,17 +954,12 @@ public class ConfigActivity extends Activity {
 
     private void persistAndPush() {
         saveLocalCache();
-        // 仅发送无负载通知广播，由豆包与 Gboard 侧从权威 ConfigProvider 拉取配置，防止第三方伪造广播篡改设置
+        // 仅发送无负载通知广播，由豆包侧从权威 ConfigProvider 拉取配置，防止第三方伪造广播篡改设置
         String nonce = nextNonce();
         Intent i = new Intent(MainHook.ACTION_SET_CONFIG);
         i.setPackage(MainHook.TARGET_PKG);
         i.putExtra("query_nonce", nonce);
         sendBroadcast(i);
-
-        Intent g = new Intent(MainHook.ACTION_SET_CONFIG);
-        g.setPackage(MainHook.GBOARD_PKG);
-        g.putExtra("query_nonce", nonce);
-        sendBroadcast(g);
     }
 
     private void applyRemoteState(Intent intent) {
