@@ -76,6 +76,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
     public static final String KEY_EN_DIRECT = HiddenConfigSpec.KEY_EN_DIRECT;
     public static final String KEY_CN_TO_EN_RAW = HiddenConfigSpec.KEY_CN_TO_EN_RAW;
+    public static final String KEY_CN_NUM_RAW = HiddenConfigSpec.KEY_CN_NUM_RAW;
     public static final String KEY_NUM1234_TO_SWITCH_IME = HiddenConfigSpec.KEY_NUM1234_TO_SWITCH_IME;
     public static final String KEY_SWITCH_IME_PICKER = HiddenConfigSpec.KEY_SWITCH_IME_PICKER;
     public static final String KEY_SHRINK_TOPBAR_CN = HiddenConfigSpec.KEY_SHRINK_TOPBAR_CN;
@@ -94,6 +95,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static final String MODULE_CACHE_VER = "1.4";
 
     private static final int MODE_ENGLISH26 = 2;
+    private static final int BOARD_NUMBER = 5;
     private static final int BOARD_NUMBER_SYMBOL_EN = 8;
     private static final int BOARD_NUMBER_SYMBOL_CN = 9;
     private static final int BOARD_NUMBER_FROM_26 = 10;
@@ -103,6 +105,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile String sModulePath;
     private static volatile boolean sEnableEnDirect = true;
     private static volatile boolean sEnableCnToEnRaw = true;
+    private static volatile boolean sEnableCnNumRaw = true;
     private static volatile boolean sEnable1234ToSwitchIme = true;
     private static volatile boolean sSwitchImeUsePicker = false;
     private static volatile boolean sShrinkTopBarInChinese = true;
@@ -122,6 +125,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
     private static volatile boolean sSelfCallingTriggers = false;
     private static volatile int sEnDirectApplyCount = 0;
     private static volatile int sCnToEnCommitCount = 0;
+    private static volatile int sCnNumRawCommitCount = 0;
     private static volatile int sSwitchImeTriggerCount = 0;
     private static volatile File sCachedOverlayApk = null;
     private static final java.util.WeakHashMap<AssetManager, Boolean> sOverlaidAssets = new java.util.WeakHashMap<>();
@@ -384,12 +388,26 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                         new XC_MethodHook() {
                             @Override
                             protected void afterHookedMethod(MethodHookParam param) {
+                                handleNumberBoardSwitchPreedit();
                                 handleBoardTypeChanged();
                                 TopBarController.scheduleRefresh("boardTypeChanged", true);
                             }
                         });
             } catch (Throwable t) {
                 logTrace("hook onKeyboardBoardTypeChanged err: " + t);
+            }
+
+            // 需求 4：拼音 composing 中触发数字输入时，将「首候选汉字+数字」提交改写为「原字母+数字」。
+            // 按名 hook 全部 executeCommit 重载（含 u6.b 混淆参数类型，规避按签名反射），9 参为提交漏斗。
+            try {
+                XposedBridge.hookAllMethods(jniCls, "executeCommit", new XC_MethodHook() {
+                    @Override
+                    protected void beforeHookedMethod(MethodHookParam param) {
+                        rewriteDigitCommitIfNeeded(param);
+                    }
+                });
+            } catch (Throwable t) {
+                logTrace("hook executeCommit err: " + t);
             }
 
             // 在 C++ 启动时传入 AssetManager 前也确保叠加皮肤覆盖
@@ -756,55 +774,155 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                 return;
             }
 
-            final String commitStr = rawText;
-            Runnable commitAndClear = () -> {
-                try {
-                    InputConnection ic = resolveInputConnection(jniCls);
-                    if (ic == null) {
-                        logTrace("cn2en err: InputConnection null len=" + commitStr.length());
-                        return;
-                    }
-                    boolean committed = false;
-                    ic.beginBatchEdit();
-                    try {
-                        boolean setOk = ic.setComposingText(commitStr, 1);
-                        boolean finOk = setOk && ic.finishComposingText();
-                        committed = finOk;
-                    } finally {
-                        ic.endBatchEdit();
-                    }
-                    if (!committed) {
-                        logTrace("cn2en skip clear: InputConnection commit failed len=" + commitStr.length());
-                        return;
-                    }
-
-                    XposedHelpers.callStaticMethod(jniCls, "clearCompStr");
-
-                    // 通知原生引擎丢弃 kept composition 并收起候选栏
-                    BooleanSupplier alwaysTrue = () -> true;
-                    Runnable noop = () -> {};
-                    XposedHelpers.callStaticMethod(
-                            jniCls,
-                            "discardPreeditAfterRestart",
-                            alwaysTrue,
-                            noop,
-                            noop);
-
-                    sCnToEnCommitCount++;
-                    logTrace("cn2en raw committed len=" + commitStr.length() + " fromMode=" + lastChineseMode);
-                } catch (Throwable t) {
-                    logTrace("cn2en commitAndClear err: " + t);
-                }
-            };
-
-            if (Looper.myLooper() == Looper.getMainLooper()) {
-                commitAndClear.run();
-            } else {
-                Handler h = getMainHandler();
-                if (h != null) h.post(commitAndClear);
-            }
+            commitRawPreeditAndClear(jniCls, rawText, "cn2en fromMode=" + lastChineseMode,
+                    () -> sCnToEnCommitCount++);
         } catch (Throwable t) {
             logTrace("handleSwitchedToEnglish err: " + t);
+        }
+    }
+
+    /**
+     * 需求 4 路径 A：拼音 composing 中切入数字面板（kNumber / 数字符号盘 / 1234 数字盘）时，
+     * 抢在引擎把拼音按首候选汉字上屏之前，将未上屏原始拼音字母原样上屏并清理引擎残留。
+     */
+    private static void handleNumberBoardSwitchPreedit() {
+        if (!sEnableCnNumRaw) return;
+        final Class<?> jniCls = sKeyboardJniClass;
+        if (jniCls == null) return;
+        Runnable task = () -> {
+            try {
+                Object jni = XposedHelpers.callStaticMethod(jniCls, "getKeyboardJni");
+                if (jni == null) return;
+                int board = (Integer) XposedHelpers.callMethod(jni, "getCurrentKbdType");
+                if (board != BOARD_NUMBER && board != BOARD_NUMBER_SYMBOL_EN
+                        && board != BOARD_NUMBER_SYMBOL_CN && board != BOARD_NUMBER_FROM_26) {
+                    return;
+                }
+                String rawText = currentLatinPreedit(jniCls, jni);
+                if (rawText == null) return;
+                commitRawPreeditAndClear(jniCls, rawText, "numBoard=" + board,
+                        () -> sCnNumRawCommitCount++);
+            } catch (Throwable t) {
+                logTrace("handleNumberBoardSwitchPreedit err: " + t);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run();
+        } else {
+            Handler h = getMainHandler();
+            if (h != null) h.post(task);
+        }
+    }
+
+    /**
+     * 需求 4 路径 B/C：顶行数字键、字母键上滑数字、数字面板按键等数字输入统一走 executeCommit 漏斗，
+     * 引擎默认把拼音按首候选汉字上屏再补数字（"x"+"2" -> "汉2"），此处改写为「原字母+数字」（"x2"）。
+     * 候选点选（CommitSchemaSync.candidateClick）与无数字后缀提交（空格/回车/普通候选）零改写。
+     */
+    private static void rewriteDigitCommitIfNeeded(XC_MethodHook.MethodHookParam param) {
+        if (!sEnableCnNumRaw || param.args == null || param.args.length < 8) return;
+        if (!(param.args[0] instanceof String)) return;
+        final Class<?> jniCls = sKeyboardJniClass;
+        if (jniCls == null) return;
+        try {
+            boolean candidateClick = false;
+            Object sync = param.args[7];
+            if (sync != null) {
+                try {
+                    candidateClick = XposedHelpers.getBooleanField(sync, "candidateClick");
+                } catch (Throwable ignored) {
+                    // 字段缺失（宿主升级）时退化为纯形状判定
+                }
+            }
+            if (candidateClick) return;
+
+            String rawText = (String) XposedHelpers.callStaticMethod(jniCls, "getCurrentPreeditCommitText");
+            if (rawText == null || rawText.isEmpty()) return;
+
+            String commitStr = (String) param.args[0];
+            String rewritten = PinyinDigitRewrite.rewrite(commitStr, rawText, false);
+            if (rewritten == null) return;
+
+            Object jni = XposedHelpers.callStaticMethod(jniCls, "getKeyboardJni");
+            if (jni != null && Boolean.TRUE.equals(
+                    XposedHelpers.callMethod(jni, "isHandwritingLookupActive"))) {
+                return;
+            }
+
+            param.args[0] = rewritten;
+            sCnNumRawCommitCount++;
+            logTrace("numRaw rewrite len=" + commitStr.length() + " -> len=" + rewritten.length());
+        } catch (Throwable t) {
+            logTrace("rewriteDigitCommitIfNeeded err: " + t);
+        }
+    }
+
+    /** 当前未上屏的原始拼音（仅纯 ASCII 字母形态），手写找字或非字母 composing 返回 null。 */
+    private static String currentLatinPreedit(Class<?> jniCls, Object jni) {
+        try {
+            if (jni != null && Boolean.TRUE.equals(
+                    XposedHelpers.callMethod(jni, "isHandwritingLookupActive"))) {
+                return null;
+            }
+            String rawText = (String) XposedHelpers.callStaticMethod(jniCls, "getCurrentPreeditCommitText");
+            if (rawText == null || rawText.isEmpty()) return null;
+            return PinyinDigitRewrite.isLatinLetters(rawText) ? rawText : null;
+        } catch (Throwable t) {
+            logTrace("currentLatinPreedit err: " + t);
+            return null;
+        }
+    }
+
+    /** 原字母上屏三步：setComposingText 原文 + finishComposingText + 清理引擎残留候选（与中切英同款）。 */
+    private static void commitRawPreeditAndClear(
+            final Class<?> jniCls, final String commitStr, final String reason, final Runnable onSuccess) {
+        Runnable commitAndClear = () -> {
+            try {
+                InputConnection ic = resolveInputConnection(jniCls);
+                if (ic == null) {
+                    logTrace(reason + " err: InputConnection null len=" + commitStr.length());
+                    return;
+                }
+                boolean committed = false;
+                ic.beginBatchEdit();
+                try {
+                    boolean setOk = ic.setComposingText(commitStr, 1);
+                    boolean finOk = setOk && ic.finishComposingText();
+                    committed = finOk;
+                } finally {
+                    ic.endBatchEdit();
+                }
+                if (!committed) {
+                    logTrace(reason + " skip clear: InputConnection commit failed len=" + commitStr.length());
+                    return;
+                }
+
+                XposedHelpers.callStaticMethod(jniCls, "clearCompStr");
+
+                // 通知原生引擎丢弃 kept composition 并收起候选栏
+                BooleanSupplier alwaysTrue = () -> true;
+                Runnable noop = () -> {};
+                XposedHelpers.callStaticMethod(
+                        jniCls,
+                        "discardPreeditAfterRestart",
+                        alwaysTrue,
+                        noop,
+                        noop);
+
+                if (onSuccess != null) {
+                    onSuccess.run();
+                }
+                logTrace(reason + " raw committed len=" + commitStr.length());
+            } catch (Throwable t) {
+                logTrace(reason + " commitAndClear err: " + t);
+            }
+        };
+
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            commitAndClear.run();
+        } else {
+            Handler h = getMainHandler();
+            if (h != null) h.post(commitAndClear);
         }
     }
 
@@ -983,6 +1101,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
             sEnableEnDirect = b.getBoolean(KEY_EN_DIRECT, sEnableEnDirect);
             sEnableCnToEnRaw = b.getBoolean(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw);
+            sEnableCnNumRaw = b.getBoolean(KEY_CN_NUM_RAW, sEnableCnNumRaw);
             sEnable1234ToSwitchIme = b.getBoolean(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme);
             sSwitchImeUsePicker = b.getBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
             sShrinkTopBarInChinese = b.getBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
@@ -1029,6 +1148,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
 
             sEnableEnDirect = xsp.getBoolean(KEY_EN_DIRECT, sEnableEnDirect);
             sEnableCnToEnRaw = xsp.getBoolean(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw);
+            sEnableCnNumRaw = xsp.getBoolean(KEY_CN_NUM_RAW, sEnableCnNumRaw);
             sEnable1234ToSwitchIme = xsp.getBoolean(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme);
             sSwitchImeUsePicker = xsp.getBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
             sShrinkTopBarInChinese = xsp.getBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
@@ -1070,6 +1190,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             SharedPreferences sp = ctx.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
             sEnableEnDirect = sp.getBoolean(KEY_EN_DIRECT, true);
             sEnableCnToEnRaw = sp.getBoolean(KEY_CN_TO_EN_RAW, true);
+            sEnableCnNumRaw = sp.getBoolean(KEY_CN_NUM_RAW, true);
             sEnable1234ToSwitchIme = sp.getBoolean(KEY_NUM1234_TO_SWITCH_IME, true);
             sSwitchImeUsePicker = sp.getBoolean(KEY_SWITCH_IME_PICKER, false);
             sShrinkTopBarInChinese = sp.getBoolean(KEY_SHRINK_TOPBAR_CN, true);
@@ -1095,6 +1216,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             sp.edit()
                     .putBoolean(KEY_EN_DIRECT, sEnableEnDirect)
                     .putBoolean(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw)
+                    .putBoolean(KEY_CN_NUM_RAW, sEnableCnNumRaw)
                     .putBoolean(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme)
                     .putBoolean(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker)
                     .putBoolean(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese)
@@ -1123,6 +1245,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             out.putExtra("active", true);
             out.putExtra(KEY_EN_DIRECT, sEnableEnDirect);
             out.putExtra(KEY_CN_TO_EN_RAW, sEnableCnToEnRaw);
+            out.putExtra(KEY_CN_NUM_RAW, sEnableCnNumRaw);
             out.putExtra(KEY_NUM1234_TO_SWITCH_IME, sEnable1234ToSwitchIme);
             out.putExtra(KEY_SWITCH_IME_PICKER, sSwitchImeUsePicker);
             out.putExtra(KEY_SHRINK_TOPBAR_CN, sShrinkTopBarInChinese);
@@ -1131,6 +1254,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
             out.putExtra("triggers_injected", sTriggersInjected);
             out.putExtra("en_direct_apply_count", sEnDirectApplyCount);
             out.putExtra("cn_to_en_commit_count", sCnToEnCommitCount);
+            out.putExtra("cn_num_raw_commit_count", sCnNumRawCommitCount);
             out.putExtra("switch_ime_count", sSwitchImeTriggerCount);
             out.putExtra("overlay_verified", sAssetOverlayVerified);
             out.putExtra("topbar_status", TopBarController.statusSummary());

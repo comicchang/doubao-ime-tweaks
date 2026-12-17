@@ -58,6 +58,7 @@ public class ConfigActivity extends Activity {
     // 核心增强开关状态
     private boolean mEnDirect = true;
     private boolean mCnToEnRaw = true;
+    private boolean mCnNumRaw = true;
     private boolean mNum1234ToSwitchIme = true;
     private boolean mSwitchImeUsePicker = false;
     private boolean mShrinkTopBarCn = true;
@@ -770,6 +771,7 @@ public class ConfigActivity extends Activity {
     private boolean getDirectBool(String id) {
         if (MainHook.KEY_EN_DIRECT.equals(id)) return mEnDirect;
         if (MainHook.KEY_CN_TO_EN_RAW.equals(id)) return mCnToEnRaw;
+        if (MainHook.KEY_CN_NUM_RAW.equals(id)) return mCnNumRaw;
         if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) return mNum1234ToSwitchIme;
         if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) return mSwitchImeUsePicker;
         if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) return mShrinkTopBarCn;
@@ -783,6 +785,7 @@ public class ConfigActivity extends Activity {
     private void setDirectBool(String id, boolean v) {
         if (MainHook.KEY_EN_DIRECT.equals(id)) mEnDirect = v;
         else if (MainHook.KEY_CN_TO_EN_RAW.equals(id)) mCnToEnRaw = v;
+        else if (MainHook.KEY_CN_NUM_RAW.equals(id)) mCnNumRaw = v;
         else if (MainHook.KEY_NUM1234_TO_SWITCH_IME.equals(id)) mNum1234ToSwitchIme = v;
         else if (MainHook.KEY_SWITCH_IME_PICKER.equals(id)) mSwitchImeUsePicker = v;
         else if (MainHook.KEY_SHRINK_TOPBAR_CN.equals(id)) mShrinkTopBarCn = v;
@@ -901,6 +904,7 @@ public class ConfigActivity extends Activity {
         SharedPreferences sp = openConfigPrefs(this);
         mEnDirect = sp.getBoolean(MainHook.KEY_EN_DIRECT, true);
         mCnToEnRaw = sp.getBoolean(MainHook.KEY_CN_TO_EN_RAW, true);
+        mCnNumRaw = sp.getBoolean(MainHook.KEY_CN_NUM_RAW, true);
         mNum1234ToSwitchIme = sp.getBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, true);
         mSwitchImeUsePicker = sp.getBoolean(MainHook.KEY_SWITCH_IME_PICKER, false);
         mShrinkTopBarCn = sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true);
@@ -924,6 +928,7 @@ public class ConfigActivity extends Activity {
                 .putLong(ConfigProvider.KEY_CONFIG_REV, nextRev)
                 .putBoolean(MainHook.KEY_EN_DIRECT, mEnDirect)
                 .putBoolean(MainHook.KEY_CN_TO_EN_RAW, mCnToEnRaw)
+                .putBoolean(MainHook.KEY_CN_NUM_RAW, mCnNumRaw)
                 .putBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, mNum1234ToSwitchIme)
                 .putBoolean(MainHook.KEY_SWITCH_IME_PICKER, mSwitchImeUsePicker)
                 .putBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, mShrinkTopBarCn)

@@ -41,6 +41,7 @@ public class ConfigProvider extends ContentProvider {
         out.putLong(KEY_CONFIG_REV, sp.getLong(KEY_CONFIG_REV, 0L));
         out.putBoolean(MainHook.KEY_EN_DIRECT, sp.getBoolean(MainHook.KEY_EN_DIRECT, true));
         out.putBoolean(MainHook.KEY_CN_TO_EN_RAW, sp.getBoolean(MainHook.KEY_CN_TO_EN_RAW, true));
+        out.putBoolean(MainHook.KEY_CN_NUM_RAW, sp.getBoolean(MainHook.KEY_CN_NUM_RAW, true));
         out.putBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, sp.getBoolean(MainHook.KEY_NUM1234_TO_SWITCH_IME, true));
         out.putBoolean(MainHook.KEY_SWITCH_IME_PICKER, sp.getBoolean(MainHook.KEY_SWITCH_IME_PICKER, false));
         out.putBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, sp.getBoolean(MainHook.KEY_SHRINK_TOPBAR_CN, true));

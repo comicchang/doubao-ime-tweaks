@@ -66,6 +66,7 @@ public final class HiddenConfigSpec {
 
     public static final String KEY_EN_DIRECT = "english_direct_commit";
     public static final String KEY_CN_TO_EN_RAW = "cn_to_en_commit_raw";
+    public static final String KEY_CN_NUM_RAW = "cn_num_commit_raw";
     public static final String KEY_NUM1234_TO_SWITCH_IME = "num1234_to_switch_ime";
     public static final String KEY_SWITCH_IME_PICKER = "switch_ime_use_picker";
     public static final String KEY_SHRINK_TOPBAR_CN = "shrink_topbar_in_chinese";
@@ -197,6 +198,12 @@ public final class HiddenConfigSpec {
                 KEY_CN_TO_EN_RAW, PAGE_CORE, "输入体验增强", "中/E", C_GREEN,
                 "中切英直接上屏原字母", true,
                 "中文输入拼音字母后点击中/英切换，直接把已输入的原始字母上屏并清空候选栏（如输入 a 后切英文再打 bc，输出 abc 而不是 啊bc）。",
+                false));
+
+        list.add(directBool(
+                KEY_CN_NUM_RAW, PAGE_CORE, "输入体验增强", "中/123", C_GREEN,
+                "拼音+数字直接上屏原字母", true,
+                "中文拼音打了一半（如 x）直接按数字（顶行数字键 / 字母键上滑数字 / 切 123 数字面板），把未上屏的原始拼音字母与数字一起上屏（x256 输出 x256），不再先按首候选汉字上屏变成 汉256。不影响候选点选、空格/回车确认与中切英逻辑。",
                 false));
 
         list.add(directBool(

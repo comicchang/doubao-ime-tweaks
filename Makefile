@@ -9,6 +9,7 @@ test-java:
 	@mkdir -p out/test-classes
 	@javac --release 11 -d out/test-classes \
 		src/com/ooxxcc/doubaoime/SkinXmlPatcher.java \
+		src/com/ooxxcc/doubaoime/PinyinDigitRewrite.java \
 		src/com/ooxxcc/doubaoime/HiddenConfigSpec.java \
 		src/com/ooxxcc/doubaoime/SwipeDismissGesture.java \
 		src/com/ooxxcc/doubaoime/ApkSymbolCache.java \
@@ -16,12 +17,14 @@ test-java:
 		src/com/ooxxcc/doubaoime/FoldableSplitPolicy.java \
 		src/com/ooxxcc/evaui/EvaPalette.java \
 		tests/SkinXmlPatcherTest.java \
+		tests/PinyinDigitRewriteTest.java \
 		tests/HiddenConfigSpecTest.java \
 		tests/SwipeAndCacheTest.java \
 		tests/ScaledTouchGeometryTest.java \
 		tests/FoldableSplitPolicyTest.java \
 		tests/EvaPaletteTest.java
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SkinXmlPatcherTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.PinyinDigitRewriteTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HiddenConfigSpecTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SwipeAndCacheTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.ScaledTouchGeometryTest
