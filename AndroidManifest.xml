@@ -30,7 +30,13 @@
         android:extractNativeLibs="true"
         android:label="XDoubaoIME"
         android:icon="@mipmap/ic_launcher"
-        android:roundIcon="@mipmap/ic_launcher">
+        android:roundIcon="@mipmap/ic_launcher"
+        android:resizeableActivity="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+
+        <meta-data
+            android:name="android.max_aspect"
+            android:value="2.4" />
 
         <meta-data
             android:name="xposedmodule"

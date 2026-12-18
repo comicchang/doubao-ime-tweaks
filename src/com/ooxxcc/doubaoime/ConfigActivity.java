@@ -136,7 +136,6 @@ public class ConfigActivity extends Activity {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(ui.bg);
-        root.setFitsSystemWindows(true);
 
         // NERV 顶部 45° 警示条纹（全宽标志性视觉边界）
         root.addView(ui.hazardBar(5));
@@ -293,6 +292,7 @@ public class ConfigActivity extends Activity {
         mContentScroll.addView(mContentContainer);
         root.addView(mContentScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        ui.applyEdgeToEdge(root, mContentScroll, true);
 
         setContentView(root);
     }
