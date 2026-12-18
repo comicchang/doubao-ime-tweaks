@@ -8,6 +8,11 @@
         android:minSdkVersion="29"
         android:targetSdkVersion="34" />
 
+    <permission
+        android:name="com.ooxxcc.doubaoime.permission.CONTROL"
+        android:protectionLevel="signature" />
+    <uses-permission android:name="com.ooxxcc.doubaoime.permission.CONTROL" />
+
     <!-- Android 11+ 包可见性：查询 Gboard/豆包的表单与语音广播接收方 -->
     <queries>
         <package android:name="com.google.android.inputmethod.latin" />

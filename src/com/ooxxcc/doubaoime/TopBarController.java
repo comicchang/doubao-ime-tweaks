@@ -451,13 +451,19 @@ public final class TopBarController {
                                 int remaining = Math.max(0, sModelHookDepth.get() - 1);
                                 sModelHookDepth.set(remaining);
                                 if (remaining > 0 || !sSkinOverlayReady) return;
-                                Object res = param.getResult();
-                                if (!(res instanceof Integer)) return;
-                                int orig = (Integer) res;
-                                int editorLess = (Integer) XposedHelpers.callStaticMethod(sInputViewModelClass, "e");
-                                int delta = computeBarDelta(editorLess > 0);
-                                if (delta > 0 && orig > delta) {
-                                    param.setResult(orig - delta);
+                                try {
+                                    Object res = param.getResult();
+                                    if (!(res instanceof Integer)) return;
+                                    int orig = (Integer) res;
+                                    Object rawEditorLess = XposedHelpers.callStaticMethod(sInputViewModelClass, "e");
+                                    if (!(rawEditorLess instanceof Number)) return;
+                                    int editorLess = ((Number) rawEditorLess).intValue();
+                                    int delta = computeBarDelta(editorLess > 0);
+                                    if (delta > 0 && orig > delta) {
+                                        param.setResult(orig - delta);
+                                    }
+                                } catch (Throwable t) {
+                                    MainHook.logTrace("TopBarController q() after err: " + t);
                                 }
                             }
                         });

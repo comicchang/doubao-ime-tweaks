@@ -1052,7 +1052,6 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         pullConfigFromProvider(ctx, "initContext");
         pullConfigFromXSharedPrefs(ctx, "initContext");
         if (!sReceiverRegistered) {
-            sReceiverRegistered = true;
             IntentFilter filter = new IntentFilter();
             filter.addAction(ACTION_QUERY_STATE);
             filter.addAction(ACTION_SET_CONFIG);
@@ -1063,7 +1062,7 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     String action = intent.getAction();
                     String nonce = intent.getStringExtra("query_nonce");
                     if (ACTION_SET_CONFIG.equals(action)) {
-                        // 安全设计：绝不信任未鉴权广播 extras 中的配置值，仅作变更通知并从权威 ConfigProvider 拉取
+                        // 安全设计：仅允许持有本模块 signature 权限的发送方触发，且权威配置从 ConfigProvider 拉取
                         sLastPulledConfigRev = -1L;
                         pullConfigFromProvider(context, "setConfigNotify");
                         pullConfigFromXSharedPrefs(context, "setConfigNotify");
@@ -1073,12 +1072,14 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
                     }
                 }
             };
+            final String permControl = "com.ooxxcc.doubaoime.permission.CONTROL";
             try {
                 if (Build.VERSION.SDK_INT >= 33) {
-                    ctx.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+                    ctx.registerReceiver(receiver, filter, permControl, null, Context.RECEIVER_EXPORTED);
                 } else {
-                    ctx.registerReceiver(receiver, filter);
+                    ctx.registerReceiver(receiver, filter, permControl, null);
                 }
+                sReceiverRegistered = true;
             } catch (Throwable t) {
                 logTrace("registerReceiver err: " + t);
             }
