@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ooxxcc.doubaoime"
     android:versionCode="4"
-    android:versionName="1.4">
+    android:versionName="1.4.0">
 
     <uses-sdk
         android:minSdkVersion="29"
@@ -13,16 +13,9 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.ooxxcc.doubaoime.permission.CONTROL" />
 
-    <!-- Android 11+ 包可见性：查询 Gboard/豆包的表单与语音广播接收方 -->
+    <!-- Android 11+ 包可见性：查询目标宿主豆包输入法 -->
     <queries>
-        <package android:name="com.google.android.inputmethod.latin" />
         <package android:name="com.bytedance.android.doubaoime" />
-        <intent>
-            <action android:name="miui.intent.action.START_IME_VOICE_INPUT" />
-        </intent>
-        <intent>
-            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
-        </intent>
     </queries>
 
     <application
@@ -43,7 +36,7 @@
             android:value="true" />
         <meta-data
             android:name="xposeddescription"
-            android:value="XDoubaoIME（豆包输入法增强）：英文直出、中切英原字母、1234 改切输入法、顶栏统一缩高、HyperOS 底栏瘦身/毛玻璃、实时底边距、顶栏下滑收起、Gboard 语音桥接及全量隐藏配置" />
+            android:value="XDoubaoIME（豆包输入法增强）：英文直出、中切英原字母、1234 改切输入法、顶栏统一缩高、HyperOS 底栏瘦身/毛玻璃、实时底边距、顶栏下滑收起及全量隐藏配置" />
         <meta-data
             android:name="xposedminversion"
             android:value="93" />
