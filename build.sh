@@ -66,4 +66,5 @@ fi
   --out "$OUT/DoubaoImeTweaks.apk" "$OUT/aligned.apk"
 
 "$BT/apksigner" verify --print-certs "$OUT/DoubaoImeTweaks.apk" | head -6
+rm -f "$OUT/base.apk" "$OUT/aligned.apk" "$OUT/res.zip" "$OUT"/*.idsig
 ls -lh "$OUT/DoubaoImeTweaks.apk"
