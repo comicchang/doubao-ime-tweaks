@@ -8,7 +8,7 @@
 
 **简体中文** | [English](README.en.md)
 
-[![License: Apache-2.0](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](LICENSE)
+[![License: MITNC-1.1](https://img.shields.io/badge/License-MITNC--1.1-red.svg)](LICENSE)
 [![Xposed / Vector](https://img.shields.io/badge/Hook-LSPosed%20%2F%20Vector-orange.svg)](#三步上手)
 [![Target: Doubao IME](https://img.shields.io/badge/Target-Doubao%20IME%201.5.9-blue.svg)](#工作原理)
 [![Offline CI](https://img.shields.io/badge/CI-Java%20%2B%20Hygiene-brightgreen.svg)](.github/workflows/ci.yml)
@@ -90,4 +90,4 @@ ALLOW_NEW_KEYSTORE=1 ./build.sh
 
 ## 开源协议与免责声明
 
-本项目采用 [Apache-2.0](LICENSE) 开源协议，详见 [NOTICE](NOTICE)。仓库不包含任何豆包输入法原厂 APK、专有布局 XML、原生库、签名私钥或用户数据，仅供个人设备定制与授权互操作研究使用。
+本项目采用 [MITNC-1.1](LICENSE)（MIT + No Capture License，`LicenseRef-MITNC-1.1`）许可协议，详见 [NOTICE](NOTICE)。仓库不包含任何豆包输入法原厂 APK、专有布局 XML、原生库、签名私钥或用户数据，仅供个人设备定制与授权互操作研究使用。

@@ -1,7 +1,7 @@
 DoubaoImeTweaks (com.ooxxcc.doubaoime)
-Copyright 2026 DoubaoImeTweaks Contributors
+Copyright (c) 2026 comicchang
 
-This product is licensed under the Apache License, Version 2.0.
+This product is licensed under the MIT + No Capture License (MITNC-1.1 / LicenseRef-MITNC-1.1).
 
 Third-Party & Boundary Notice:
 - Compile-time Xposed API stubs in `stubs/` are minimal clean-room interface
