@@ -4,7 +4,7 @@
 
 # doubao-ime-tweaks
 
-**A lightweight (~70 KB), zero-dependency Xposed / Vector module for Doubao IME: English direct commit, raw CN→EN preedit commit, `1234` → IME switcher, uniform top-bar compact scaling, and 91 valid tweaks & hidden settings.**
+**A lightweight (~129 KB), zero-dependency Xposed / Vector module for Doubao IME: English direct commit, raw CN→EN preedit commit, `1234` → IME switcher, uniform top-bar compact scaling, and 91 valid tweaks & hidden settings.**
 
 [简体中文](README.md) | **English**
 

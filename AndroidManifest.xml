@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.ooxxcc.doubaoime"
     android:versionCode="4"
-    android:versionName="1.4">
+    android:versionName="1.4.0">
 
     <uses-sdk
         android:minSdkVersion="29"
@@ -13,7 +13,7 @@
         android:protectionLevel="signature" />
     <uses-permission android:name="com.ooxxcc.doubaoime.permission.CONTROL" />
 
-    <!-- Android 11+ 包可见性：查询豆包输入法包信息 -->
+    <!-- Android 11+ 包可见性：查询目标宿主豆包输入法 -->
     <queries>
         <package android:name="com.bytedance.android.doubaoime" />
     </queries>
