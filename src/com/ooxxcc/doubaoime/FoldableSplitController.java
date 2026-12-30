@@ -45,32 +45,31 @@ final class FoldableSplitController {
     }
 
     static void installHooks(ClassLoader cl) {
+        installHooks(cl, DexSymbolResolver.DoubaoSymbols.empty());
+    }
+
+    static void installHooks(ClassLoader cl, DexSymbolResolver.DoubaoSymbols symbols) {
         if (sInstalled) return;
         sInstalled = true;
 
         int hooked = 0;
-        hooked += hookImeServiceWindowState(cl);
+        hooked += hookImeServiceWindowState(cl, symbols);
         hooked += hookInputViewModelSizeUpdate(cl);
         hooked += hookKeyboardJniWindowState(cl);
         XposedBridge.log("DoubaoImeTweaks: FoldableSplitController ready hooks=" + hooked + " enabled=" + sEnabled);
     }
 
-    private static int hookImeServiceWindowState(ClassLoader cl) {
+    private static int hookImeServiceWindowState(ClassLoader cl, DexSymbolResolver.DoubaoSymbols symbols) {
         try {
             Class<?> imeCls = XposedHelpers.findClass("com.bytedance.android.doubaoime.ImeService", cl);
-            Method b0 = null;
-            try {
-                Method m = imeCls.getDeclaredMethod("b0");
-                if (m.getReturnType() == int.class && !Modifier.isStatic(m.getModifiers())) {
-                    b0 = m;
-                }
-            } catch (NoSuchMethodException ignored) {
-            }
-            if (b0 == null) {
-                XposedBridge.log("DoubaoImeTweaks: FoldableSplit ImeService.b0() not found");
+            String preferred = (symbols != null) ? symbols.imeGetWindowState : null;
+            Method target = findWindowStateMethod(imeCls, preferred, "l0", "b0");
+            if (target == null) {
+                XposedBridge.log("DoubaoImeTweaks: FoldableSplit ImeService windowState() not found");
                 return 0;
             }
-            XposedBridge.hookMethod(b0, new XC_MethodHook() {
+            final String methodTag = "ImeService." + target.getName();
+            XposedBridge.hookMethod(target, new XC_MethodHook() {
                 @Override
                 protected void afterHookedMethod(MethodHookParam param) {
                     if (!(param.thisObject instanceof InputMethodService)) return;
@@ -84,17 +83,42 @@ final class FoldableSplitController {
                             raw, sEnabled, cfg.orientation, cfg.screenWidthDp, cfg.screenHeightDp);
                     if (resolved != raw) {
                         param.setResult(resolved);
-                        logStateTransition(resolved, cfg.screenWidthDp, cfg.screenHeightDp, "ImeService.b0");
+                        logStateTransition(resolved, cfg.screenWidthDp, cfg.screenHeightDp, methodTag);
                     } else if (raw == FoldableSplitPolicy.WINDOW_STATE_PORTRAIT) {
-                        logStateTransition(raw, cfg.screenWidthDp, cfg.screenHeightDp, "ImeService.b0");
+                        logStateTransition(raw, cfg.screenWidthDp, cfg.screenHeightDp, methodTag);
                     }
                 }
             });
+            XposedBridge.log("DoubaoImeTweaks: FoldableSplit hooked " + methodTag + "()");
             return 1;
         } catch (Throwable t) {
-            XposedBridge.log("DoubaoImeTweaks: FoldableSplit hook b0 err: " + t.getMessage());
+            XposedBridge.log("DoubaoImeTweaks: FoldableSplit hook windowState err: " + t.getMessage());
             return 0;
         }
+    }
+
+    private static Method findWindowStateMethod(Class<?> imeCls, String preferred, String... fallbacks) {
+        if (preferred != null && !preferred.isEmpty()) {
+            Method m = tryIntZeroArgMethod(imeCls, preferred);
+            if (m != null) return m;
+        }
+        for (String name : fallbacks) {
+            Method m = tryIntZeroArgMethod(imeCls, name);
+            if (m != null) return m;
+        }
+        return null;
+    }
+
+    private static Method tryIntZeroArgMethod(Class<?> cls, String name) {
+        try {
+            Method m = cls.getDeclaredMethod(name);
+            if (m.getReturnType() == int.class && !Modifier.isStatic(m.getModifiers())) {
+                m.setAccessible(true);
+                return m;
+            }
+        } catch (NoSuchMethodException ignored) {
+        }
+        return null;
     }
 
     private static int hookInputViewModelSizeUpdate(ClassLoader cl) {

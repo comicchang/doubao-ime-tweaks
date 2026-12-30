@@ -13,6 +13,7 @@ test-java:
 		src/com/ooxxcc/doubaoime/HiddenConfigSpec.java \
 		src/com/ooxxcc/doubaoime/SwipeDismissGesture.java \
 		src/com/ooxxcc/doubaoime/ApkSymbolCache.java \
+		src/com/ooxxcc/doubaoime/DexSymbolResolver.java \
 		src/com/ooxxcc/doubaoime/ScaledTouchGeometry.java \
 		src/com/ooxxcc/doubaoime/FoldableSplitPolicy.java \
 		src/com/ooxxcc/evaui/EvaPalette.java \
@@ -20,6 +21,7 @@ test-java:
 		tests/PinyinDigitRewriteTest.java \
 		tests/HiddenConfigSpecTest.java \
 		tests/SwipeAndCacheTest.java \
+		tests/DexSymbolResolverTest.java \
 		tests/ScaledTouchGeometryTest.java \
 		tests/FoldableSplitPolicyTest.java \
 		tests/EvaPaletteTest.java
@@ -27,6 +29,7 @@ test-java:
 	@java -cp out/test-classes com.ooxxcc.doubaoime.PinyinDigitRewriteTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.HiddenConfigSpecTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.SwipeAndCacheTest
+	@java -cp out/test-classes com.ooxxcc.doubaoime.DexSymbolResolverTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.ScaledTouchGeometryTest
 	@java -cp out/test-classes com.ooxxcc.doubaoime.FoldableSplitPolicyTest
 	@java -cp out/test-classes com.ooxxcc.evaui.EvaPaletteTest

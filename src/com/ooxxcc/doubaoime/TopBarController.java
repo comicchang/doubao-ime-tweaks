@@ -61,6 +61,8 @@ public final class TopBarController {
     private static volatile Field sFieldIsLand;
     private static volatile Field sFieldToolbarH;
     private static volatile Field sFieldEditorLess;
+    private static volatile Method sMethodUseEditor;
+    private static volatile Method sMethodTargetBarHeight;
 
     private static final ThreadLocal<Integer> sModelHookDepth = new ThreadLocal<Integer>() {
         @Override
@@ -123,6 +125,10 @@ public final class TopBarController {
     }
 
     public static void installHooks(ClassLoader cl) {
+        installHooks(cl, DexSymbolResolver.DoubaoSymbols.empty());
+    }
+
+    public static void installHooks(ClassLoader cl, DexSymbolResolver.DoubaoSymbols symbols) {
         try {
             sInputViewModelClass = XposedHelpers.findClass(
                     "com.bytedance.android.input.keyboard.areacontrol.InputViewModel", cl);
@@ -142,7 +148,7 @@ public final class TopBarController {
         }
 
         hookInputViewModel();
-        hookInputViewRoot(cl);
+        hookInputViewRoot(cl, symbols);
         hookMainContainerTopBarScaling();
         hookSyntheticCandidateTouch(cl);
         hookKeyboardViewMetrics();
@@ -475,10 +481,15 @@ public final class TopBarController {
         }
     }
 
-    private static void hookInputViewRoot(ClassLoader cl) {
+    private static void hookInputViewRoot(ClassLoader cl, DexSymbolResolver.DoubaoSymbols symbols) {
         try {
             Class<?> rootCls = XposedHelpers.findClass(
                     "com.bytedance.android.input.keyboard.areacontrol.InputViewRoot", cl);
+            DexSymbolResolver.DoubaoSymbols syms = (symbols != null)
+                    ? symbols : DexSymbolResolver.DoubaoSymbols.empty();
+
+            sMethodUseEditor = resolveZeroArgMethod(rootCls, syms.rootUseEditor, boolean.class, "g0", "c0");
+            sMethodTargetBarHeight = resolveZeroArgMethod(rootCls, syms.rootTargetBarHeight, int.class, "H", "E");
 
             XC_MethodHook rootTrackHook = new XC_MethodHook() {
                 @Override
@@ -514,13 +525,92 @@ public final class TopBarController {
                 }
             };
 
-            XposedHelpers.findAndHookMethod(rootCls, "setAreaLayout", boolean.class, rootTrackHook);
-            XposedHelpers.findAndHookMethod(rootCls, "n1", rootTrackHook);
-            XposedHelpers.findAndHookMethod(rootCls, "s0", rootTrackHook);
-            XposedHelpers.findAndHookMethod(rootCls, "r1", rootTrackHook);
+            StringBuilder hookedNames = new StringBuilder();
+            try {
+                XposedHelpers.findAndHookMethod(rootCls, "setAreaLayout", boolean.class, rootTrackHook);
+                hookedNames.append("setAreaLayout");
+            } catch (Throwable t) {
+                MainHook.logTrace("TopBarController hook setAreaLayout err: " + t);
+            }
+
+            java.util.LinkedHashSet<Method> layoutMethods = new java.util.LinkedHashSet<>();
+            addVoidZeroArgMethod(layoutMethods, rootCls, syms.rootRefreshMainArea, "w0", "n1");
+            addVoidZeroArgMethod(layoutMethods, rootCls, syms.rootApplyCandidateRefactor, "t1", "s0");
+            addVoidZeroArgMethod(layoutMethods, rootCls, syms.rootUpdateCandidateBarHeight, "x1", "r1");
+            for (Method m : layoutMethods) {
+                try {
+                    XposedBridge.hookMethod(m, rootTrackHook);
+                    if (hookedNames.length() > 0) hookedNames.append(',');
+                    hookedNames.append(m.getName());
+                } catch (Throwable t) {
+                    MainHook.logTrace("TopBarController hook " + m.getName() + " err: " + t);
+                }
+            }
+            MainHook.logTrace("TopBarController InputViewRoot ready: useEditor="
+                    + (sMethodUseEditor != null ? sMethodUseEditor.getName() : "null")
+                    + " barH=" + (sMethodTargetBarHeight != null ? sMethodTargetBarHeight.getName() : "null")
+                    + " hooks=[" + hookedNames + "]");
         } catch (Throwable t) {
             MainHook.logTrace("TopBarController hookInputViewRoot err: " + t);
         }
+    }
+
+    private static Method resolveZeroArgMethod(
+            Class<?> cls, String preferred, Class<?> returnType, String... fallbacks) {
+        if (preferred != null && !preferred.isEmpty()) {
+            Method m = tryZeroArgMethod(cls, preferred, returnType);
+            if (m != null) return m;
+        }
+        for (String name : fallbacks) {
+            Method m = tryZeroArgMethod(cls, name, returnType);
+            if (m != null) return m;
+        }
+        return null;
+    }
+
+    private static void addVoidZeroArgMethod(
+            java.util.Set<Method> out, Class<?> cls, String preferred, String... fallbacks) {
+        Method m = resolveZeroArgMethod(cls, preferred, void.class, fallbacks);
+        if (m != null) {
+            out.add(m);
+        }
+    }
+
+    private static Method tryZeroArgMethod(Class<?> cls, String name, Class<?> returnType) {
+        if (cls == null || name == null || name.isEmpty()) return null;
+        try {
+            Method m = cls.getDeclaredMethod(name);
+            if (m.getReturnType() == returnType && !java.lang.reflect.Modifier.isStatic(m.getModifiers())) {
+                m.setAccessible(true);
+                return m;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static boolean invokeUseEditor(View root) {
+        Method m = sMethodUseEditor;
+        if (m == null || root == null) return false;
+        try {
+            return Boolean.TRUE.equals(m.invoke(root));
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static int invokeTargetBarHeight(View root, boolean useEditor) {
+        Method m = sMethodTargetBarHeight;
+        if (m != null && root != null) {
+            try {
+                Object res = m.invoke(root);
+                if (res instanceof Integer) {
+                    return (Integer) res;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        return computeTargetBarHeight(computeRawBarHeight(useEditor));
     }
 
     /**
@@ -651,7 +741,7 @@ public final class TopBarController {
         View root = sRootRef.get();
         if (root != null) {
             try {
-                boolean useEditor = Boolean.TRUE.equals(XposedHelpers.callMethod(root, "c0"));
+                boolean useEditor = invokeUseEditor(root);
                 int raw = computeRawBarHeight(useEditor);
                 if (raw > 0) {
                     return Math.max(1, Math.round(raw * sSkinBarScale));
@@ -781,12 +871,12 @@ public final class TopBarController {
             sMainContainerRef = new WeakReference<>(mainContainer);
             sCandidateBarRef = new WeakReference<>(bar);
 
-            boolean useEditor = Boolean.TRUE.equals(XposedHelpers.callMethod(root, "c0"));
+            boolean useEditor = invokeUseEditor(root);
             float childScale = getActiveBarScale();
 
             int targetWholeH = (Integer) XposedHelpers.callStaticMethod(sInputViewModelClass, "p", useEditor);
             int targetAreaH = (Integer) XposedHelpers.callStaticMethod(sInputViewModelClass, "i", useEditor);
-            int targetBarH = (Integer) XposedHelpers.callMethod(root, "E");
+            int targetBarH = invokeTargetBarHeight(root, useEditor);
             if (targetWholeH <= 0 || targetAreaH <= 0) return;
 
             int rawBarH = computeRawBarHeight(useEditor);

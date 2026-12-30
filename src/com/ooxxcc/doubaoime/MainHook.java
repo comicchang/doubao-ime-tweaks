@@ -206,14 +206,17 @@ public class MainHook implements IXposedHookZygoteInit, IXposedHookLoadPackage {
         if (!TARGET_PKG.equals(lpparam.processName)) return;
 
         logTrace("loaded in " + lpparam.processName + " modPath=" + (sModulePath != null));
+        String hostApk = (lpparam.appInfo != null) ? lpparam.appInfo.sourceDir : null;
+        DexSymbolResolver.DoubaoSymbols dexSymbols = DexSymbolResolver.resolveFromApk(hostApk);
+        logTrace("DexSymbols: " + dexSymbols);
         hookApplication(lpparam.classLoader);
         hookKeyboardView(lpparam.classLoader);
         hookImeService(lpparam.classLoader);
         hookKeyboardJni(lpparam.classLoader);
-        TopBarController.installHooks(lpparam.classLoader);
+        TopBarController.installHooks(lpparam.classLoader, dexSymbols);
         HyperBottomBarController.installHooks(lpparam.classLoader);
         KeyboardPaddingAndGestureController.installHooks();
-        FoldableSplitController.installHooks(lpparam.classLoader);
+        FoldableSplitController.installHooks(lpparam.classLoader, dexSymbols);
         HiddenConfigHook.installHooks(lpparam.classLoader);
     }
 
